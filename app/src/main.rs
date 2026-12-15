@@ -315,6 +315,94 @@ impl Reconnect {
     }
 }
 
+
+// ---------- Shortcut keyboard (setara WinBox 4 + tambahan SMI) ----------
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Keymap {
+    new_connection: String,
+    close_window: String,
+    next_tab: String,
+    prev_tab: String,
+    menu_search: String,
+    quick_connect: String,
+    safe_mode: String,
+    reconnect: String,
+    export_session: String,
+    refresh: String,
+    terminal: String,
+    address_book: String,
+    settings: String,
+}
+impl Default for Keymap {
+    fn default() -> Self {
+        Self {
+            new_connection: "Ctrl+N".into(),
+            close_window: "Ctrl+W".into(),
+            next_tab: "Ctrl+Tab".into(),
+            prev_tab: "Ctrl+Shift+Tab".into(),
+            menu_search: "Ctrl+K".into(),
+            quick_connect: "Ctrl+Shift+O".into(),
+            safe_mode: "Ctrl+Shift+S".into(),
+            reconnect: "Ctrl+R".into(),
+            export_session: "Ctrl+Shift+E".into(),
+            refresh: "F5".into(),
+            terminal: "Ctrl+`".into(),
+            address_book: "Ctrl+B".into(),
+            settings: "Ctrl+,".into(),
+        }
+    }
+}
+impl Keymap {
+    fn rows(&mut self) -> Vec<(&'static str, &mut String)> {
+        vec![
+            ("Koneksi baru", &mut self.new_connection),
+            ("Tutup jendela/form", &mut self.close_window),
+            ("Tab berikutnya", &mut self.next_tab),
+            ("Tab sebelumnya", &mut self.prev_tab),
+            ("Cari menu (global)", &mut self.menu_search),
+            ("Quick connect", &mut self.quick_connect),
+            ("Safe Mode toggle", &mut self.safe_mode),
+            ("Reconnect", &mut self.reconnect),
+            ("Export sesi", &mut self.export_session),
+            ("Refresh", &mut self.refresh),
+            ("Terminal", &mut self.terminal),
+            ("Address book", &mut self.address_book),
+            ("Pengaturan shortcut", &mut self.settings),
+        ]
+    }
+    fn load() -> Self {
+        std::fs::read_to_string(data_dir().join("keymap.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+    fn save(&self) {
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(dir.join("keymap.json"), json);
+        }
+    }
+}
+fn combo_matches(ctx: &egui::Context, combo: &str) -> bool {
+    let parts: Vec<String> = combo.split('+').map(|p| p.trim().to_lowercase()).collect();
+    let Some(key_name) = parts.last() else { return false };
+    let key = match key_name.as_str() {
+        "n" => egui::Key::N, "w" => egui::Key::W, "k" => egui::Key::K,
+        "o" => egui::Key::O, "s" => egui::Key::S, "r" => egui::Key::R,
+        "e" => egui::Key::E, "b" => egui::Key::B, "tab" => egui::Key::Tab,
+        "f5" => egui::Key::F5, "`" => egui::Key::Backtick, "," => egui::Key::Comma,
+        _ => return false,
+    };
+    ctx.input(|i| {
+        let m = i.modifiers;
+        i.key_pressed(key)
+            && m.ctrl == parts.iter().any(|p| p == "ctrl")
+            && m.shift == parts.iter().any(|p| p == "shift")
+            && m.alt == parts.iter().any(|p| p == "alt")
+    })
+}
+
 // ---------- Aplikasi ----------
 #[derive(PartialEq)]
 enum Screen {
@@ -346,6 +434,10 @@ struct App {
     session: Session,
     screenshot_path: Option<String>,
     frames: u32,
+    keymap: Keymap,
+    show_shortcuts: bool,
+    safe_mode: bool,
+    focus_search: bool,
 }
 
 impl App {
@@ -387,6 +479,10 @@ impl App {
             session,
             screenshot_path,
             frames: 0,
+            keymap: Keymap::load(),
+            show_shortcuts: false,
+            safe_mode: false,
+            focus_search: false,
         }
     }
 
@@ -472,7 +568,77 @@ impl App {
         });
     }
 
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let km = self.keymap.clone();
+        if combo_matches(ctx, &km.menu_search) { self.focus_search = true; }
+        if combo_matches(ctx, &km.new_connection) || combo_matches(ctx, &km.quick_connect) {
+            self.status = "Koneksi baru: isi host di panel Login Router lalu Connect.".into();
+        }
+        if combo_matches(ctx, &km.close_window) {
+            self.selected_form = 0;
+            self.status = "Form ditutup.".into();
+        }
+        if combo_matches(ctx, &km.next_tab) {
+            if let Some(m) = self.menus.get(self.selected_menu) {
+                if !m.forms.is_empty() { self.selected_form = (self.selected_form + 1) % m.forms.len(); }
+            }
+        }
+        if combo_matches(ctx, &km.prev_tab) {
+            if let Some(m) = self.menus.get(self.selected_menu) {
+                if !m.forms.is_empty() {
+                    self.selected_form = (self.selected_form + m.forms.len() - 1) % m.forms.len();
+                }
+            }
+        }
+        if combo_matches(ctx, &km.safe_mode) {
+            self.safe_mode = !self.safe_mode;
+            self.status = format!("Safe Mode {} (mock — aktif nyata sesudah login CHR).", if self.safe_mode { "ON" } else { "OFF" });
+        }
+        if combo_matches(ctx, &km.reconnect) {
+            self.conn.dropped();
+            self.status = "Reconnect manual: auto-reconnect terjadwal.".into();
+        }
+        if combo_matches(ctx, &km.export_session) {
+            save_session(&self.session);
+            self.status = "Sesi diexport ke session.json (ringan, tanpa kredensial).".into();
+        }
+        if combo_matches(ctx, &km.refresh) {
+            let (menus, warnings, src) = load_descriptors();
+            self.menus = menus; self.warnings = warnings; self.descriptor_src = src;
+            self.status = "Descriptor dimuat ulang.".into();
+        }
+        if combo_matches(ctx, &km.settings) { self.show_shortcuts = !self.show_shortcuts; }
+        if combo_matches(ctx, &km.terminal) {
+            self.status = "Terminal ada di panel kanan bawah.".into();
+        }
+        if combo_matches(ctx, &km.address_book) {
+            self.status = "Address book ada di panel kanan.".into();
+        }
+    }
+
     fn main_ui(&mut self, ctx: &egui::Context) {
+        self.handle_shortcuts(ctx);
+        if self.show_shortcuts {
+            let mut open = true;
+            egui::Window::new("Pengaturan Shortcut").open(&mut open).show(ctx, |ui| {
+                ui.label("Ubah kombinasi lalu klik Simpan. Format: Ctrl+Shift+K, F5, Ctrl+Tab.");
+                let mut changed = false;
+                for (label, value) in self.keymap.rows() {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        if ui.text_edit_singleline(value).changed() { changed = true; }
+                    });
+                }
+                if ui.button("Simpan shortcut").clicked() || changed {
+                    self.keymap.save();
+                }
+                if ui.button("Reset bawaan WinBox 4 + SMI").clicked() {
+                    self.keymap = Keymap::default();
+                    self.keymap.save();
+                }
+            });
+            self.show_shortcuts = open;
+        }
         if self.conn.tick() {
             self.conn.state = ConnState::ConnectedMock;
             self.conn.backoff = Duration::from_secs(1);
@@ -485,6 +651,8 @@ impl App {
                 ui.separator();
                 ui.label(format!("Status: {:?}", self.conn.state));
                 ui.label(&self.descriptor_src);
+                if ui.button("Shortcut (Ctrl+,)").clicked() { self.show_shortcuts = true; }
+                ui.label(if self.safe_mode { "Safe Mode ON" } else { "Safe Mode OFF" });
                 if ui.button("Chat WhatsApp").clicked() {
                     let _ = open::that(WA_URL);
                 }
@@ -494,7 +662,8 @@ impl App {
 
         egui::SidePanel::left("menus").default_width(270.0).show(ctx, |ui| {
             ui.heading("Menu (dari descriptor router)");
-            ui.text_edit_singleline(&mut self.search);
+            let search_resp = ui.text_edit_singleline(&mut self.search);
+            if self.focus_search { search_resp.request_focus(); self.focus_search = false; }
             let search = self.search.to_lowercase();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let mut last_group = String::new();
@@ -792,6 +961,18 @@ mod tests {
         std::fs::write(dir.join("session.json"), "{{{korup").unwrap();
         let s = load_session();
         assert_eq!(s.selected_menu, "");
+    }
+
+    #[test]
+    fn keymap_bawaan_lengkap_dan_bisa_rebind() {
+        let mut km = Keymap::default();
+        assert_eq!(km.menu_search, "Ctrl+K");
+        assert_eq!(km.new_connection, "Ctrl+N");
+        assert_eq!(km.rows().len(), 13);
+        km.menu_search = "Ctrl+Shift+P".into();
+        let json = serde_json::to_string(&km).unwrap();
+        let back: Keymap = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.menu_search, "Ctrl+Shift+P");
     }
 
     #[test]
