@@ -12,7 +12,8 @@
 [![Anti-Relog](https://img.shields.io/badge/anti--relog-by_design-b91c1c?style=for-the-badge)](#-anti-relog-by-design)
 [![Platform](https://img.shields.io/badge/Windows-native-0078d4?style=for-the-badge&logo=windows&logoColor=white)](#-status-pengembangan)
 
-<br/>
+
+<img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=18&duration=2600&pause=900&color=B91C1C&center=true&vCenter=true&width=720&lines=Anti-relog+by+design;Dinamis+RouterOS+3.xx+sampai+masa+depan;187+menu+%C2%B7+838+form+%C2%B7+paritas+100%25;Murni+Rust+%C2%B7+satu+binary+native" alt="SMI WinBox highlights"/>
 
 <a href="https://wa.me/6285156228106?text=Halo%2C%20saya%20mau%20order%20jasa%20setting%20MikroTik%20dari%20settingmikrotikindonesia.com">
 <img src="https://img.shields.io/badge/%F0%9F%92%AC_Chat_WhatsApp-Order_Jasa_Setting_MikroTik-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Chat WhatsApp"/>
@@ -22,6 +23,16 @@
 </a>
 
 **Garansi 30 hari · Coba dulu 24 jam tanpa DP · Pengerjaan remote 1–3 jam**
+
+</div>
+
+
+<div align="center">
+
+![GitHub stars](https://img.shields.io/github/stars/mandelaxx/smi-winbox?style=for-the-badge&color=b91c1c)
+![GitHub forks](https://img.shields.io/github/forks/mandelaxx/smi-winbox?style=for-the-badge&color=0f172a)
+![GitHub last commit](https://img.shields.io/github/last-commit/mandelaxx/smi-winbox?style=for-the-badge&color=15803d)
+![GitHub repo size](https://img.shields.io/github/repo-size/mandelaxx/smi-winbox?style=for-the-badge&color=1e40af)
 
 </div>
 
@@ -169,6 +180,19 @@ Checklist paritas lengkap: [inventaris/INVENTARIS-PARITAS.md](inventaris/INVENTA
 | Enkripsi sesi | AES + HMAC |
 
 Fondasi riset terbuka: [winbox-terminal-protocol](https://github.com/subixonfire/winbox-terminal-protocol) (MIT) dan [tikoci/m2ir](https://github.com/tikoci/m2ir) (CC0). Terima kasih kepada para penelitinya. 🙏
+
+## ⚔️ SMI WinBox vs WinBox 3 vs WinBox 4
+
+| Kemampuan | SMI WinBox | WinBox 3 | WinBox 4 |
+|---|:---:|:---:|:---:|
+| RouterOS 7.25+ | ✅ | ❌ ditolak gate versi | ✅ |
+| Menu RouterOS masa depan otomatis tampil | ✅ renderer generik | ❌ crash/relog | ⚠️ nunggu update |
+| Anti-relog | ✅ by design | ❌ session raksasa | ⚠️ |
+| Geser tabel pakai mousepad | ✅ | ❌ | ✅ |
+| Shortcut kaya + bisa diubah | ✅ | ⚠️ | ✅ |
+| Splash branding + order jasa | ✅ khas SMI | ❌ | ❌ |
+| Murni Rust, satu binary ringan | ✅ | ❌ | ❌ |
+| RouterOS jadul 3.xx | ✅ adapter legacy | ⚠️ | ❌ |
 
 ## ❓ FAQ
 
