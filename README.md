@@ -136,6 +136,24 @@ Inventaris diekstrak dari descriptor RouterOS nyata dan menjadi checklist resmi 
 
 > Aplikasi baru dinyatakan pengganti permanen sesudah checklist paritas **100% terverifikasi** berdampingan dengan WinBox resmi di router yang sama. Yang belum paritas dilabeli jujur — tidak diklaim selesai.
 
+## ✨ Fitur khas SMI
+
+Di atas paritas WinBox, SMI WinBox membawa fitur yang lahir dari kebutuhan kerja lapangan:
+
+| Fitur | Kegunaan |
+|---|---|
+| 🗂️ **Multi-router tab** | Banyak router terbuka sekaligus dalam satu jendela, pindah dengan Ctrl+Tab, label warna per router |
+| 🏢 **Workspace per klien** | Satu klik membuka set jendela favorit untuk tiap jaringan yang ditangani |
+| ⌨️ **Command palette Ctrl+K** | Ketik nama menu, router, atau aksi — langsung lompat, tanpa klik berlapis |
+| ↩️ **Riwayat perubahan + undo visual** | Lihat apa yang barusan diubah di router, rollback satu klik |
+| 📜 **Audit log lokal** | Catatan login dan perubahan per router, tersimpan lokal |
+| 🔄 **Update otomatis** | Rilis baru terdeteksi dan diunduh dari settingmikrotikindonesia.com |
+| 💾 **Portable satu file** | Jalan dari flashdisk di PC mana pun tanpa install, splash branding tetap menyambut |
+| 🧰 **Template script SMI bawaan** | Standar setting SMI siap terapkan sekali klik |
+| ☁️ **Sinkronisasi address book** | Daftar router sama di semua perangkat |
+| 🖱️ **Geser tabel pakai mousepad** | Tabel panjang digeser kanan-kiri dua jari, kolom pertama bisa di-freeze |
+| ⌨️ **Shortcut kaya & bisa diubah** | Setara WinBox 4, ditambah khas SMI, rebind sesuka hati |
+
 ## 🏗️ Arsitektur
 
 ```mermaid
