@@ -403,6 +403,127 @@ fn combo_matches(ctx: &egui::Context, combo: &str) -> bool {
     })
 }
 
+
+// ---------- Multi-router tab + command palette + grafik generik ----------
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RouterTab { name: String, host: String, color: [u8; 3] }
+const TAB_COLORS: [[u8; 3]; 6] = [[220,38,38],[37,99,235],[22,163,74],[217,119,6],[147,51,234],[8,145,178]];
+
+#[derive(Debug, Clone, Default)]
+struct GraphSeries { name: String, color: egui::Color32, points: Vec<f32> }
+fn demo_graph() -> Vec<GraphSeries> {
+    // Data contoh berlabel mock sampai statistik router nyata via CHR.
+    let rx: Vec<f32> = (0..120).map(|i| 40.0 + 25.0 * ((i as f32) / 9.0).sin().abs() + (i % 7) as f32).collect();
+    let tx: Vec<f32> = (0..120).map(|i| 18.0 + 12.0 * ((i as f32) / 13.0).cos().abs()).collect();
+    vec![
+        GraphSeries { name: "RX".into(), color: egui::Color32::from_rgb(22,163,74), points: rx },
+        GraphSeries { name: "TX".into(), color: egui::Color32::from_rgb(37,99,235), points: tx },
+    ]
+}
+fn draw_graph(ui: &mut egui::Ui, title: &str, series: &[GraphSeries], unit: &str) {
+    ui.label(egui::RichText::new(title).strong());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(300.0), 180.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(248,250,252));
+    painter.rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(203,213,225)));
+    let max_v = series.iter().flat_map(|s| &s.points).cloned().fold(1.0f32, f32::max) * 1.15;
+    for i in 1..4 {
+        let y = rect.bottom() - rect.height() * i as f32 / 4.0;
+        painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            egui::Stroke::new(0.5_f32, egui::Color32::from_rgb(226,232,240)));
+        painter.text(egui::pos2(rect.left() + 4.0, y - 2.0), egui::Align2::LEFT_BOTTOM,
+            format!("{:.0}{unit}", max_v * i as f32 / 4.0),
+            egui::FontId::proportional(10.0), egui::Color32::GRAY);
+    }
+    for s in series {
+        if s.points.len() < 2 { continue; }
+        let pts: Vec<egui::Pos2> = s.points.iter().enumerate().map(|(i, v)| {
+            egui::pos2(
+                rect.left() + rect.width() * i as f32 / (s.points.len() - 1) as f32,
+                rect.bottom() - rect.height() * (v / max_v),
+            )
+        }).collect();
+        painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, s.color)));
+    }
+    // Hover: garis vertikal + nilai tiap seri
+    if let Some(pos) = resp.hover_pos() {
+        if rect.contains(pos) {
+            painter.line_segment([egui::pos2(pos.x, rect.top()), egui::pos2(pos.x, rect.bottom())],
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(220,38,38)));
+            let mut label = String::new();
+            for s in series {
+                if s.points.is_empty() { continue; }
+                let idx = (((pos.x - rect.left()) / rect.width()) * (s.points.len() - 1) as f32)
+                    .round().clamp(0.0, (s.points.len() - 1) as f32) as usize;
+                label.push_str(&format!("{} {:.1}{unit}  ", s.name, s.points[idx]));
+            }
+            painter.text(egui::pos2(pos.x + 6.0, rect.top() + 6.0), egui::Align2::LEFT_TOP,
+                label, egui::FontId::proportional(12.0), egui::Color32::from_rgb(17,24,39));
+        }
+    }
+    ui.horizontal(|ui| {
+        for s in series {
+            ui.colored_label(s.color, format!("■ {}", s.name));
+        }
+        ui.label(format!("skala otomatis maks {:.0}{unit}", max_v));
+    });
+}
+fn export_graph_png(series: &[GraphSeries]) -> std::io::Result<std::path::PathBuf> {
+    let (w, h) = (960u32, 360u32);
+    let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([248,250,252,255]));
+    let max_v = series.iter().flat_map(|s| &s.points).cloned().fold(1.0f32, f32::max) * 1.15;
+    for s in series {
+        let c = image::Rgba([s.color.r(), s.color.g(), s.color.b(), 255]);
+        for i in 1..s.points.len() {
+            let x0 = (i - 1) as f32 / (s.points.len() - 1) as f32 * (w - 1) as f32;
+            let x1 = i as f32 / (s.points.len() - 1) as f32 * (w - 1) as f32;
+            let y0 = (h - 1) as f32 - s.points[i - 1] / max_v * (h - 1) as f32;
+            let y1 = (h - 1) as f32 - s.points[i] / max_v * (h - 1) as f32;
+            for t in 0..=20 {
+                let x = (x0 + (x1 - x0) * t as f32 / 20.0) as u32;
+                let y = (y0 + (y1 - y0) * t as f32 / 20.0) as u32;
+                if x < w && y < h { img.put_pixel(x, y, c); }
+            }
+        }
+    }
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("grafik-export.png");
+    img.save(&path).map_err(std::io::Error::other)?;
+    Ok(path)
+}
+
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct GraphPrefs {
+    range_secs: u64,
+    interval_secs: u64,
+    retention_secs: u64,
+}
+impl Default for GraphPrefs {
+    fn default() -> Self { Self { range_secs: 300, interval_secs: 1, retention_secs: 86_400 } }
+}
+fn downsample(points: &[f32], max_points: usize) -> Vec<f32> {
+    if points.len() <= max_points || max_points == 0 { return points.to_vec(); }
+    let bucket = points.len() as f32 / max_points as f32;
+    (0..max_points).map(|i| {
+        let start = (i as f32 * bucket) as usize;
+        let end = (((i + 1) as f32 * bucket) as usize).min(points.len()).max(start + 1);
+        points[start..end].iter().sum::<f32>() / (end - start) as f32
+    }).collect()
+}
+fn apply_graph_prefs(series: &[GraphSeries], prefs: &GraphPrefs) -> Vec<GraphSeries> {
+    // Retensi membatasi titik tersimpan; rentang memilih jendela tampil;
+    // downsampling menjaga render ringan untuk rentang panjang.
+    let keep = ((prefs.retention_secs / prefs.interval_secs.max(1)) as usize).max(2);
+    let show = ((prefs.range_secs / prefs.interval_secs.max(1)) as usize).max(2);
+    series.iter().map(|s| {
+        let retained: Vec<f32> = s.points.iter().rev().take(keep).rev().cloned().collect();
+        let window: Vec<f32> = retained.iter().rev().take(show).rev().cloned().collect();
+        GraphSeries { name: s.name.clone(), color: s.color, points: downsample(&window, 240) }
+    }).collect()
+}
+
 // ---------- Aplikasi ----------
 #[derive(PartialEq)]
 enum Screen {
@@ -441,6 +562,12 @@ struct App {
     col_widths: HashMap<String, [f32; 4]>,
     freeze_first_col: bool,
     table_scroll: egui::Vec2,
+    router_tabs: Vec<RouterTab>,
+    active_tab: usize,
+    palette_open: bool,
+    palette_query: String,
+    show_graph: bool,
+    graph_prefs: HashMap<String, GraphPrefs>,
 }
 
 impl App {
@@ -490,6 +617,13 @@ impl App {
                 .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             freeze_first_col: true,
             table_scroll: egui::Vec2::ZERO,
+            router_tabs: vec![RouterTab { name: "Router 1".into(), host: String::new(), color: TAB_COLORS[0] }],
+            active_tab: 0,
+            palette_open: false,
+            palette_query: String::new(),
+            show_graph: false,
+            graph_prefs: std::fs::read_to_string(data_dir().join("graph-prefs.json"))
+                .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
         }
     }
 
@@ -510,7 +644,7 @@ impl App {
                 let p = ui.painter();
                 p.rect_filled(rect, 14.0, egui::Color32::from_rgb(24, 24, 28));
                 p.text(
-                    rect.center() + egui::vec2(-8.0, 6.0),
+                    rect.center() + egui::vec2(-16.0, 4.0),
                     egui::Align2::CENTER_CENTER,
                     "SMI",
                     egui::FontId::proportional(40.0),
@@ -519,7 +653,7 @@ impl App {
                 for i in 0..3 {
                     let r = 10.0 + i as f32 * 9.0;
                     p.circle_stroke(
-                        rect.center() + egui::vec2(34.0, 18.0),
+                        rect.center() + egui::vec2(40.0, -22.0),
                         r,
                         egui::Stroke::new(3.0_f32, egui::Color32::from_rgb(220, 38, 38)),
                     );
@@ -577,7 +711,7 @@ impl App {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let km = self.keymap.clone();
-        if combo_matches(ctx, &km.menu_search) { self.focus_search = true; }
+        if combo_matches(ctx, &km.menu_search) { self.palette_open = true; self.palette_query.clear(); }
         if combo_matches(ctx, &km.new_connection) || combo_matches(ctx, &km.quick_connect) {
             self.status = "Koneksi baru: isi host di panel Login Router lalu Connect.".into();
         }
@@ -585,17 +719,13 @@ impl App {
             self.selected_form = 0;
             self.status = "Form ditutup.".into();
         }
-        if combo_matches(ctx, &km.next_tab) {
-            if let Some(m) = self.menus.get(self.selected_menu) {
-                if !m.forms.is_empty() { self.selected_form = (self.selected_form + 1) % m.forms.len(); }
-            }
+        if combo_matches(ctx, &km.next_tab) && !self.router_tabs.is_empty() {
+            self.active_tab = (self.active_tab + 1) % self.router_tabs.len();
+            self.login_host = self.router_tabs[self.active_tab].host.clone();
         }
-        if combo_matches(ctx, &km.prev_tab) {
-            if let Some(m) = self.menus.get(self.selected_menu) {
-                if !m.forms.is_empty() {
-                    self.selected_form = (self.selected_form + m.forms.len() - 1) % m.forms.len();
-                }
-            }
+        if combo_matches(ctx, &km.prev_tab) && !self.router_tabs.is_empty() {
+            self.active_tab = (self.active_tab + self.router_tabs.len() - 1) % self.router_tabs.len();
+            self.login_host = self.router_tabs[self.active_tab].host.clone();
         }
         if combo_matches(ctx, &km.safe_mode) {
             self.safe_mode = !self.safe_mode;
@@ -651,6 +781,75 @@ impl App {
             self.conn.backoff = Duration::from_secs(1);
             self.status = "Tersambung ulang otomatis (mock).".into();
         }
+        if self.palette_open {
+            let mut open = true;
+            egui::Window::new("Command Palette — cari menu/aksi").open(&mut open)
+                .default_width(520.0).show(ctx, |ui| {
+                    let resp = ui.text_edit_singleline(&mut self.palette_query);
+                    resp.request_focus();
+                    let q = self.palette_query.to_lowercase();
+                    let mut jump: Option<usize> = None;
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for (i, m) in self.menus.iter().enumerate() {
+                            let label = format!("{} > {}", m.group, m.name);
+                            if q.is_empty() || label.to_lowercase().contains(&q) {
+                                if ui.selectable_label(false, label).clicked() { jump = Some(i); }
+                            }
+                        }
+                        for (label, act) in [("Aksi: Safe Mode toggle", 1), ("Aksi: Reconnect", 2), ("Aksi: Grafik traffic", 3), ("Aksi: Pengaturan shortcut", 4)] {
+                            if q.is_empty() || label.to_lowercase().contains(&q) {
+                                if ui.selectable_label(false, label).clicked() {
+                                    match act {
+                                        1 => self.safe_mode = !self.safe_mode,
+                                        2 => self.conn.dropped(),
+                                        3 => self.show_graph = true,
+                                        _ => self.show_shortcuts = true,
+                                    }
+                                    self.palette_open = false;
+                                }
+                            }
+                        }
+                    });
+                    if let Some(i) = jump {
+                        self.selected_menu = i;
+                        self.selected_form = 0;
+                        self.palette_open = false;
+                    }
+                });
+            self.palette_open = open && self.palette_open;
+        }
+        egui::TopBottomPanel::top("routertabs").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let mut switch: Option<usize> = None;
+                let mut close: Option<usize> = None;
+                for (i, tab) in self.router_tabs.iter().enumerate() {
+                    let c = egui::Color32::from_rgb(tab.color[0], tab.color[1], tab.color[2]);
+                    ui.colored_label(c, "●");
+                    if ui.selectable_label(i == self.active_tab, &tab.name).clicked() { switch = Some(i); }
+                    if self.router_tabs.len() > 1 && ui.small_button("×").clicked() { close = Some(i); }
+                }
+                if ui.button("+ Router").clicked() {
+                    let n = self.router_tabs.len();
+                    self.router_tabs.push(RouterTab {
+                        name: format!("Router {}", n + 1),
+                        host: String::new(),
+                        color: TAB_COLORS[n % TAB_COLORS.len()],
+                    });
+                    self.active_tab = n;
+                }
+                if ui.button(if self.show_graph { "Sembunyikan Grafik" } else { "Grafik" }).clicked() {
+                    self.show_graph = !self.show_graph;
+                }
+                if let Some(i) = switch {
+                    self.active_tab = i;
+                    self.login_host = self.router_tabs[i].host.clone();
+                }
+                if let Some(i) = close {
+                    self.router_tabs.remove(i);
+                    self.active_tab = self.active_tab.min(self.router_tabs.len() - 1);
+                }
+            });
+        });
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("SMI WinBox").strong().size(18.0));
@@ -889,11 +1088,7 @@ impl App {
                         .show(ui, |ui| {
                             ui.set_width(widths[0]);
                             for f in &form.fields {
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(widths[0], 22.0),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| { ui.label(&f.name); },
-                                );
+                                ui.add_sized([widths[0], 22.0], egui::Label::new(&f.name).truncate());
                             }
                         });
                 }
@@ -903,16 +1098,10 @@ impl App {
                         for f in &form.fields {
                             ui.horizontal(|ui| {
                                 if !self.freeze_first_col {
-                                    ui.allocate_ui_with_layout(egui::vec2(widths[0], 22.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| { ui.label(&f.name); });
+                                    ui.add_sized([widths[0], 22.0], egui::Label::new(&f.name).truncate());
                                 }
-                                ui.allocate_ui_with_layout(egui::vec2(widths[1], 22.0),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| { ui.label(&f.ty); });
-                                ui.allocate_ui_with_layout(egui::vec2(widths[2], 22.0),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| { ui.label(&f.id); });
+                                ui.add_sized([widths[1], 22.0], egui::Label::new(&f.ty).truncate());
+                                ui.add_sized([widths[2], 22.0], egui::Label::new(&f.id).truncate());
                                 let key = format!("{}:{}", form.title, f.id);
                                 ui.allocate_ui_with_layout(egui::vec2(widths[3], 22.0),
                                     egui::Layout::left_to_right(egui::Align::Center),
@@ -940,6 +1129,51 @@ impl App {
                     });
                 self.table_scroll = out.state.offset;
             });
+                if self.show_graph {
+                    ui.separator();
+                    let prefs_key = format!("{}:{}", self.router_tabs.get(self.active_tab).map(|t| t.name.clone()).unwrap_or_default(), menu.name);
+                    let mut prefs = self.graph_prefs.get(&prefs_key).cloned().unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        ui.label("Rentang:");
+                        for (label, secs) in [("1m",60),("5m",300),("15m",900),("1j",3600),("6j",21600),("24j",86400)] {
+                            if ui.selectable_label(prefs.range_secs == secs, label).clicked() { prefs.range_secs = secs; }
+                        }
+                        ui.label("custom detik:");
+                        ui.add(egui::DragValue::new(&mut prefs.range_secs).range(10..=604_800));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Interval update:");
+                        for secs in [1u64,2,5,10] {
+                            if ui.selectable_label(prefs.interval_secs == secs, format!("{secs}d")).clicked() { prefs.interval_secs = secs; }
+                        }
+                        ui.label("custom detik:");
+                        ui.add(egui::DragValue::new(&mut prefs.interval_secs).range(1..=3600));
+                        ui.label("Retensi lokal detik:");
+                        ui.add(egui::DragValue::new(&mut prefs.retention_secs).range(60..=2_592_000));
+                    });
+                    if self.graph_prefs.get(&prefs_key) != Some(&prefs) {
+                        self.graph_prefs.insert(prefs_key.clone(), prefs.clone());
+                        let dir = data_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        if let Ok(json) = serde_json::to_string(&self.graph_prefs) {
+                            let _ = std::fs::write(dir.join("graph-prefs.json"), json);
+                        }
+                    }
+                    let series = apply_graph_prefs(&demo_graph(), &prefs);
+                    draw_graph(ui, "Traffic Interface — RX/TX (data contoh mock, nyata sesudah CHR)", &series, " Mbps");
+                    draw_graph(ui, "Resource CPU/Memory (data contoh mock)", &[
+                        GraphSeries { name: "CPU".into(), color: egui::Color32::from_rgb(220,38,38),
+                            points: (0..120).map(|i| 35.0 + 20.0 * ((i as f32)/11.0).sin().abs()).collect() },
+                        GraphSeries { name: "Memory".into(), color: egui::Color32::from_rgb(217,119,6),
+                            points: (0..120).map(|i| 55.0 + 8.0 * ((i as f32)/17.0).cos().abs()).collect() },
+                    ], "%");
+                    if ui.button("Ekspor gambar grafik (PNG)").clicked() {
+                        match export_graph_png(&series) {
+                            Ok(p) => self.status = format!("Grafik diekspor: {}", p.display()),
+                            Err(e) => self.status = format!("Ekspor grafik gagal: {e}"),
+                        }
+                    }
+                }
                 if !self.warnings.is_empty() {
                     ui.separator();
                     ui.label(format!("Peringatan parser toleran: {} tipe asing di-skip", self.warnings.len()));
@@ -996,7 +1230,8 @@ fn main() -> eframe::Result<()> {
         .iter()
         .position(|a| a == "--screenshot")
         .and_then(|i| args.get(i + 1).cloned());
-    let skip_splash = args.iter().any(|a| a == "--main");
+    let skip_splash = args.iter().any(|a| a == "--main" || a == "--graph");
+    let show_graph = args.iter().any(|a| a == "--graph");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -1006,7 +1241,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "SMI WinBox",
         options,
-        Box::new(move |_cc| Ok(Box::new(App::new(screenshot, skip_splash)))),
+        Box::new(move |_cc| { let mut app = App::new(screenshot, skip_splash); app.show_graph = show_graph; Ok(Box::new(app)) }),
     )
 }
 
@@ -1063,6 +1298,28 @@ mod tests {
         let json = serde_json::to_string(&km).unwrap();
         let back: Keymap = serde_json::from_str(&json).unwrap();
         assert_eq!(back.menu_search, "Ctrl+Shift+P");
+    }
+
+    #[test]
+    fn grafik_generik_dan_export() {
+        let series = demo_graph();
+        assert_eq!(series.len(), 2);
+        assert_eq!(series[0].points.len(), 120);
+        std::env::set_var("SMI_WINBOX_DATA", std::env::temp_dir().join("smi-winbox-graph"));
+        let path = export_graph_png(&series).unwrap();
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn grafik_retensi_interval_downsampling() {
+        let pts: Vec<f32> = (0..10_000).map(|i| i as f32).collect();
+        assert_eq!(downsample(&pts, 240).len(), 240);
+        let series = vec![GraphSeries { name: "RX".into(), color: egui::Color32::GREEN, points: pts }];
+        let prefs = GraphPrefs { range_secs: 3600, interval_secs: 10, retention_secs: 86400 };
+        let out = apply_graph_prefs(&series, &prefs);
+        assert!(out[0].points.len() <= 240);
+        let prefs2 = GraphPrefs { range_secs: 60, interval_secs: 1, retention_secs: 120 };
+        assert_eq!(apply_graph_prefs(&series, &prefs2)[0].points.len(), 60);
     }
 
     #[test]

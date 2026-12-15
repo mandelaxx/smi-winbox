@@ -215,16 +215,34 @@ pub fn parse_jg(text: &str) -> Result<Jg, String> {
 
 /// Tipe node/field yang dikenal renderer generik saat ini.
 /// Di luar daftar ini = tipe masa depan: di-skip + log, bukan crash.
+/// 141+ tipe descriptor terobservasi lintas ROS 6.49/7.19/7.25.
 pub const KNOWN_TYPES: &[&str] = &[
-    "item", "query", "action", "separator", "status", "cond", "opt", "union",
-    "bool", "number", "string", "multistring", "enm", "ipaddr", "ip6addr",
-    "macaddr", "network", "flag", "fixedpoint", "bigfixedpoint", "bignumberrange",
-    "age", "dateandtime", "bitrate", "bytes", "bigbytes", "time", "duration",
-    "password", "text", "memo", "file", "color", "range", "tab", "group",
-    "dynamic", "static", "defenum", "slot", "not", "arch", "bitmap",
-    "map", "doit", "setup", "alias", "termopen", "addr", "biginterval",
-    "enmbools", "hyperlink", "lookup", "message", "networkmap", "numbar",
-    "raw", "supportmsgid", "syscap", "tag", "tags", "object",
+    "about", "action", "active", "addon", "addr", "age",
+    "alias", "arch", "as", "autoset", "bigbitchangerate", "bigbitrate",
+    "bigbytes", "bigchangerate", "bigdecimal", "bigfixedpoint", "biginterval", "bignumber",
+    "bignumberrange", "bigunit", "bitmap", "bitrate", "board", "bool",
+    "buttonsep", "bytes", "changerate", "clockdate", "clocktime", "columnalias",
+    "comment", "community", "concat", "cond", "contextmenu", "date",
+    "dateandtime", "daughterboard", "decimal", "deck", "defenum", "doit",
+    "dynamic", "enable", "enm", "enmbools", "enumfilter", "file",
+    "filter", "fixedpoint", "flag", "graph", "graphbox", "grid",
+    "gridcell", "gridmultinumber", "group", "hyperlink", "integer", "integerrange",
+    "interval", "invalid", "ip6addr", "ipaddr", "ipaddrandport", "item",
+    "kbytes", "label", "lookup", "macaddr", "macnetwork", "map",
+    "message", "multi", "multibignumber", "multibits", "multiip6addr", "multiipaddr",
+    "multilinestring", "multimacnetwork", "multinetwork", "multinetwork6", "multinumber", "multinumberrange",
+    "multiraw", "multistring", "multitristate", "multitristatearray", "multituple", "netmask",
+    "network", "network6", "networkmap", "not", "numarrayany", "numbar",
+    "number", "numberlist", "numberrange", "numberrangelist", "numbertable", "numflag",
+    "object", "objtype", "offsetenum", "opt", "or", "packet",
+    "pair", "password", "prefix", "preset", "query", "queryenum",
+    "quickset", "raw", "remapenum", "script", "secret", "separator",
+    "set", "setup", "slot", "slotenum", "static", "status",
+    "statusbar", "string", "stringarray", "supportmsgid", "syscap", "tab",
+    "table", "tag", "tags", "termopen", "timezone", "toggle",
+    "toolbar", "tristate", "tuple", "union", "unit", "version",
+    "winbox",
+    "color", "duration", "memo", "range", "text", "time",
 ];
 
 #[derive(Debug, Default)]
