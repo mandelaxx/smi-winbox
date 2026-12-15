@@ -11,7 +11,6 @@
 [![Paritas](https://img.shields.io/badge/paritas-187%20menu%20%C2%B7%20838%20form-green)](#inventaris-paritas)
 [![Anti-Relog](https://img.shields.io/badge/anti--relog-by%20design-red)](#anti-relog-by-design)
 
-**MTCINE #1905001 · Cisco CCNA Enterprise · Garansi 30 Hari · Coba Dulu 24 Jam Tanpa DP**
 
 [💬 Chat WhatsApp — Order Jasa Setting MikroTik](https://wa.me/6285156228106?text=Halo%2C%20saya%20mau%20order%20jasa%20setting%20MikroTik%20dari%20settingmikrotikindonesia.com)
 
@@ -83,7 +82,7 @@ Aplikasi baru dinyatakan pengganti permanen sesudah checklist paritas 100% terve
 | 3 | Uji lintas RouterOS (CHR + router nyata), adapter legacy 3.xx | 📋 Antre |
 | 4 | Rilis bertanda tangan digital + installer | 📋 Antre |
 
-Detail arsitektur dan phase ada di [BLUEPRINT.md](BLUEPRINT.md), checklist paritas di [inventaris/INVENTARIS-PARITAS.md](inventaris/INVENTARIS-PARITAS.md).
+Detail arsitektur ada di [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Teknologi
 
@@ -98,7 +97,6 @@ Aplikasi ini dibuat oleh praktisi yang setiap hari menangani jaringan ISP, RT/RW
 
 - 🌐 **[settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)**
 - 💬 **[Chat WhatsApp — order jasa setting](https://wa.me/6285156228106?text=Halo%2C%20saya%20mau%20order%20jasa%20setting%20MikroTik%20dari%20settingmikrotikindonesia.com)**
-- 🏅 MTCINE #1905001 · Cisco CCNA Enterprise
 - 🛡️ Garansi 30 hari · coba dulu 24 jam tanpa DP · pengerjaan remote 1–3 jam
 
 ---
