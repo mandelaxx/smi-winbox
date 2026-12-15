@@ -438,6 +438,9 @@ struct App {
     show_shortcuts: bool,
     safe_mode: bool,
     focus_search: bool,
+    col_widths: HashMap<String, [f32; 4]>,
+    freeze_first_col: bool,
+    table_scroll: egui::Vec2,
 }
 
 impl App {
@@ -483,6 +486,10 @@ impl App {
             show_shortcuts: false,
             safe_mode: false,
             focus_search: false,
+            col_widths: std::fs::read_to_string(data_dir().join("table-layout.json"))
+                .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+            freeze_first_col: true,
+            table_scroll: egui::Vec2::ZERO,
         }
     }
 
@@ -818,37 +825,121 @@ impl App {
                 form.ty,
                 form.fields.len()
             ));
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("fields").striped(true).num_columns(4).show(ui, |ui| {
-                    ui.strong("Field");
-                    ui.strong("Tipe");
-                    ui.strong("ID");
-                    ui.strong("Nilai");
-                    ui.end_row();
-                    for f in &form.fields {
-                        ui.label(&f.name);
-                        ui.label(&f.ty);
-                        ui.label(&f.id);
-                        let key = format!("{}:{}", form.title, f.id);
-                        if f.ty == "bool" {
-                            let v = self.checks.entry(key).or_insert(false);
-                            ui.add_enabled(!f.read_only, egui::Checkbox::new(v, ""));
-                        } else if !f.options.is_empty() {
-                            let v = self.values.entry(key).or_insert_with(|| f.options[0].clone());
-                            egui::ComboBox::from_id_salt(&f.id)
-                                .selected_text(v.clone())
-                                .show_ui(ui, |ui| {
-                                    for opt in &f.options {
-                                        ui.selectable_value(v, opt.clone(), opt);
-                                    }
-                                });
-                        } else {
-                            let v = self.values.entry(key).or_default();
-                            ui.add_enabled(!f.read_only, egui::TextEdit::singleline(v).desired_width(180.0));
-                        }
-                        ui.end_row();
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.freeze_first_col, "Freeze kolom pertama");
+                ui.label("Geser tabel: dua jari trackpad / Shift+scroll / drag scrollbar. Seret batas header untuk lebar kolom (tersimpan per menu).");
+            });
+            // Shift+scroll mouse = scroll horizontal; trackpad dua jari
+            // mengirim delta horizontal yang ditangani ScrollArea::both.
+            let (shift, delta) = ui.input(|i| (i.modifiers.shift, i.smooth_scroll_delta));
+            if shift && delta.y != 0.0 {
+                self.table_scroll.x = (self.table_scroll.x - delta.y).max(0.0);
+            }
+            let menu_key = format!("{}>{}:{}", menu.group, menu.name, form.title);
+            let mut widths = *self.col_widths.entry(menu_key.clone()).or_insert([220.0, 130.0, 90.0, 240.0]);
+            let headers = ["Field", "Tipe", "ID", "Nilai"];
+            let render_row = |ui: &mut egui::Ui, cells: [&str; 4], widths: [f32; 4], freeze: bool| {
+                ui.horizontal(|ui| {
+                    for (i, cell) in cells.iter().enumerate() {
+                        if freeze && i == 0 { continue; }
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(widths[i], 20.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| { ui.label(*cell); },
+                        );
                     }
                 });
+            };
+            ui.horizontal(|ui| {
+                if self.freeze_first_col {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(widths[0], 22.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| { ui.strong(headers[0]); },
+                    );
+                }
+                // Header dengan handle seret untuk lebar kolom
+                for i in 0..4 {
+                    if self.freeze_first_col && i == 0 { continue; }
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(widths[i], 22.0), egui::Sense::drag());
+                    ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, headers[i],
+                        egui::FontId::proportional(14.0), ui.visuals().text_color());
+                    let handle = egui::Rect::from_min_max(
+                        egui::pos2(rect.right() - 4.0, rect.top()),
+                        egui::pos2(rect.right() + 4.0, rect.bottom()));
+                    let hresp = ui.interact(handle, ui.id().with(("colw", i)), egui::Sense::drag());
+                    if hresp.dragged() {
+                        widths[i] = (widths[i] + hresp.drag_delta().x).clamp(60.0, 600.0);
+                    }
+                    let _ = resp;
+                }
+            });
+            if self.col_widths.get(&menu_key) != Some(&widths) {
+                self.col_widths.insert(menu_key.clone(), widths);
+                let dir = data_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                if let Ok(json) = serde_json::to_string(&self.col_widths) {
+                    let _ = std::fs::write(dir.join("table-layout.json"), json);
+                }
+            }
+            ui.horizontal_top(|ui| {
+                if self.freeze_first_col {
+                    egui::ScrollArea::vertical().id_salt("frozen-col")
+                        .scroll_offset(egui::vec2(0.0, self.table_scroll.y))
+                        .show(ui, |ui| {
+                            ui.set_width(widths[0]);
+                            for f in &form.fields {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(widths[0], 22.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| { ui.label(&f.name); },
+                                );
+                            }
+                        });
+                }
+                let out = egui::ScrollArea::both().id_salt("field-table")
+                    .scroll_offset(self.table_scroll)
+                    .show(ui, |ui| {
+                        for f in &form.fields {
+                            ui.horizontal(|ui| {
+                                if !self.freeze_first_col {
+                                    ui.allocate_ui_with_layout(egui::vec2(widths[0], 22.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| { ui.label(&f.name); });
+                                }
+                                ui.allocate_ui_with_layout(egui::vec2(widths[1], 22.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| { ui.label(&f.ty); });
+                                ui.allocate_ui_with_layout(egui::vec2(widths[2], 22.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| { ui.label(&f.id); });
+                                let key = format!("{}:{}", form.title, f.id);
+                                ui.allocate_ui_with_layout(egui::vec2(widths[3], 22.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if f.ty == "bool" {
+                                            let v = self.checks.entry(key.clone()).or_insert(false);
+                                            ui.add_enabled(!f.read_only, egui::Checkbox::new(v, ""));
+                                        } else if !f.options.is_empty() {
+                                            let v = self.values.entry(key.clone()).or_insert_with(|| f.options[0].clone());
+                                            egui::ComboBox::from_id_salt(&f.id)
+                                                .selected_text(v.clone())
+                                                .show_ui(ui, |ui| {
+                                                    for opt in &f.options {
+                                                        ui.selectable_value(v, opt.clone(), opt);
+                                                    }
+                                                });
+                                        } else {
+                                            let v = self.values.entry(key.clone()).or_default();
+                                            ui.add_enabled(!f.read_only, egui::TextEdit::singleline(v).desired_width(widths[3] - 8.0));
+                                        }
+                                    });
+                            });
+                        }
+                        let _ = render_row;
+                    });
+                self.table_scroll = out.state.offset;
+            });
                 if !self.warnings.is_empty() {
                     ui.separator();
                     ui.label(format!("Peringatan parser toleran: {} tipe asing di-skip", self.warnings.len()));
@@ -857,7 +948,6 @@ impl App {
                     }
                 }
             });
-        });
     }
 }
 
