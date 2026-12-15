@@ -54,6 +54,9 @@
 
 ---
 
+> [!IMPORTANT]
+> **SMI WinBox** bukan patch dan bukan modifikasi binary resmi. Ini client clean-room murni Rust yang berdiri sendiri — anti-relog, dinamis lintas versi RouterOS, dan dirancang layaknya WinBox resmi.
+
 ## 🚀 Apa ini?
 
 **SMI WinBox** adalah client manajemen MikroTik RouterOS yang ditulis ulang dari nol (*clean-room*) dalam **Rust murni** oleh **Muhammad Mandela**, pemilik jasa setting MikroTik [settingmikrotikindonesia.com](https://settingmikrotikindonesia.com).
@@ -210,6 +213,33 @@ Fondasi riset terbuka: [winbox-terminal-protocol](https://github.com/subixonfire
 | Murni Rust, satu binary ringan | ✅ | ❌ | ❌ |
 | RouterOS jadul 3.xx | ✅ adapter legacy | ⚠️ | ❌ |
 
+<details>
+<summary><b>📸 Pratinjau antarmuka</b> — klik untuk membuka</summary>
+
+<br/>
+
+Splash branding SMI menyambut setiap aplikasi dibuka, address book multi-router dengan tab berwarna, menu tree generik dari descriptor router, tabel panjang yang digeser mulus pakai mousepad, dan terminal bawaan. Screenshot rilis pertama menyusul di sini.
+
+</details>
+
+<details>
+<summary><b>⌨️ Shortcut favorit</b> — klik untuk membuka</summary>
+
+<br/>
+
+| Shortcut | Aksi |
+|---|---|
+| `Ctrl+K` | Command palette — cari menu, router, aksi |
+| `Ctrl+Tab` | Pindah tab router |
+| `Ctrl+N` | Koneksi baru |
+| `Ctrl+W` | Tutup tab/jendela |
+| `Shift+Scroll` | Geser tabel ke kanan/kiri |
+| Dua jari mousepad | Geser tabel horizontal mulus |
+
+Semua shortcut bisa diubah di pengaturan.
+
+</details>
+
 ## ❓ FAQ
 
 **Apakah ini WinBox resmi MikroTik?**
@@ -226,6 +256,9 @@ Tanpa telemetri, kredensial hanya ke router tujuan, rilis ditandatangani digital
 
 **Gratis?**
 Aplikasinya gratis dipakai. Kalau butuh bantuan setting jaringan, jasa profesionalnya ada di bawah ini. 👇
+
+> [!TIP]
+> Baru pertama kali dengar SMI WinBox? Mulai dari tombol WhatsApp di bawah — konsultasi setting MikroTik, garansi 30 hari, coba dulu 24 jam tanpa DP.
 
 ## 🤝 Butuh jasa setting MikroTik?
 
