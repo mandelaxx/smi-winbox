@@ -1086,7 +1086,8 @@ impl App {
                     egui::ScrollArea::vertical().id_salt("frozen-col")
                         .scroll_offset(egui::vec2(0.0, self.table_scroll.y))
                         .show(ui, |ui| {
-                            ui.set_width(widths[0]);
+                            ui.set_min_width(widths[0]);
+                            ui.set_max_width(widths[0]);
                             for f in &form.fields {
                                 ui.add_sized([widths[0], 22.0], egui::Label::new(&f.name).truncate());
                             }
