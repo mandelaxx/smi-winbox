@@ -149,8 +149,6 @@ Di atas paritas WinBox, SMI WinBox membawa fitur yang lahir dari kebutuhan kerja
 | 📜 **Audit log lokal** | Catatan login dan perubahan per router, tersimpan lokal |
 | 🔄 **Update otomatis** | Rilis baru terdeteksi dan diunduh dari settingmikrotikindonesia.com |
 | 💾 **Portable satu file** | Jalan dari flashdisk di PC mana pun tanpa install, splash branding tetap menyambut |
-| 🧰 **Template script SMI bawaan** | Standar setting SMI siap terapkan sekali klik |
-| ☁️ **Sinkronisasi address book** | Daftar router sama di semua perangkat |
 | 🖱️ **Geser tabel pakai mousepad** | Tabel panjang digeser kanan-kiri dua jari, kolom pertama bisa di-freeze |
 | ⌨️ **Shortcut kaya & bisa diubah** | Setara WinBox 4, ditambah khas SMI, rebind sesuka hati |
 
