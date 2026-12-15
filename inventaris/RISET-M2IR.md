@@ -2,7 +2,7 @@
 
 > Sumber tunggal riset ini: clone lokal `~/workspace/smi-winbox/refs/m2ir/`
 > (commit yang dinyatakan tugas: `b678ed9b22b9beea6babdc0166ce2fa75f638b5a`).
-> Metode: **hanya membaca teks** (`muse.read`/grep teks). Tidak ada kode,
+> Metode: **hanya membaca teks** (baca teks/grep). Tidak ada kode,
 > script, build, test, atau perintah git dari repo itu yang dijalankan.
 > Semua sitasi di bawah adalah path relatif terhadap root repo m2ir.
 >
