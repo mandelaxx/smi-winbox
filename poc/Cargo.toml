@@ -1,0 +1,19 @@
+[package]
+name = "smi-winbox-poc"
+version = "0.1.0"
+edition = "2021"
+description = "PoC protokol SMI WinBox Rust: codec M2, EC-SRP5, frame AES/HMAC, parser .jg toleran, mock handshake 8291"
+
+[dependencies]
+sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
+num-bigint-dig = "0.8"
+num-traits = "0.2"
+aes = "0.8"
+cbc = "0.1"
+cipher = "0.4"
+md-5 = "0.10"
+
+[profile.dev]
+debug = 0
