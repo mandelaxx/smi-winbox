@@ -225,3 +225,18 @@ REDP-1 preimage loop dan `z` diubah dari padded-32 ke minimal-length
 bin() sesuai bukti live m2ir (11/900 login divergen diterima RouterOS);
 seed REDP-1 tetap fixed-32B, pubkey wire tetap 32 byte. Test vektor
 leading-zero ditambah; cargo test 14/14 lolos.
+
+## Phase 1 Batch B+C — GUI + renderer generik [TEROBSERVASI]
+Crate `app/` egui 0.29 murni Rust: splash SMI tiap dibuka (logo/wordmark,
+buatan Muhammad Mandela, MTCINE/CCNA/NOC/garansi, tombol WhatsApp
+wa.me/6285156228106 template order, website, Mulai), address book lokal
+(password default tidak disimpan; opsional AES-128-CBC+HMAC, tidak pernah
+plaintext), layar login, renderer generik descriptor .jg nyata (menu tree
+group>menu, form generik per tipe, tabel field, enm static, bool),
+parser toleran tipe asing skip+warning, sesi JSON ringan anti-relog
+(korup=jadi bersih), auto-reconnect backoff, terminal mock berlabel jujur.
+cargo test app 5/5. Login/terminal M2 nyata BELUM terbukti (menunggu CHR);
+connect saat ini mock dan dilabeli begitu di UI. Screenshot VM terhalang
+libxkbcommon-x11; QC visual dilakukan di laptop node build.
+Pipeline signing siap-colok di `signing/` (belum diuji jalan, menunggu
+sertifikat Del; tidak ada pembelian/self-signed rilis).

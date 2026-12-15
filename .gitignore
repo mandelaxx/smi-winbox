@@ -1,2 +1,10 @@
+app/target/
 poc/target/
 refs/
+*.pfx
+*.p12
+target/
+*.jg
+inventaris/inventaris.json
+*.exe
+*.png
