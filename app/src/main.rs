@@ -3,6 +3,8 @@
 //! Splash branding + WhatsApp tiap dibuka, renderer generik descriptor .jg,
 //! sesi ringan anti-relog, parser toleran lintas RouterOS.
 
+mod desc;
+
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -169,8 +171,7 @@ fn collect_fields(node: &Jg, out: &mut Vec<Field>, warnings: &mut Vec<String>) {
         Jg::Object(_) => {
             let ty = node.get("type").and_then(|t| t.as_str()).unwrap_or("");
             if !ty.is_empty() && !KNOWN_TYPES.contains(&ty) {
-                warnings.push(format!("tipe asing '{ty}' di-skip"));
-                return; // degradasi anggun, bukan crash
+                warnings.push(format!("tipe asing '{ty}' ditampilkan generik"));
             }
             if let (Some(id), true) = (node.get("id").and_then(|v| v.as_str()), !ty.is_empty()) {
                 let mut options = Vec::new();
@@ -199,21 +200,23 @@ fn collect_fields(node: &Jg, out: &mut Vec<Field>, warnings: &mut Vec<String>) {
     }
 }
 
-fn menus_from_descriptor(root: &Jg, warnings: &mut Vec<String>) -> Vec<Menu> {
+fn menus_from_descriptor(root: &Jg, caps: &desc::DeviceCaps, warnings: &mut Vec<String>) -> Vec<Menu> {
     let mut menus = Vec::new();
     let Some(items) = root.as_array() else { return menus };
     for item in items {
         let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if name.is_empty() {
+        if name.is_empty() || !desc::visible(item, caps, warnings) {
             continue;
         }
         let mut forms = Vec::new();
         if let Some(children) = item.get("c").and_then(|v| v.as_array()) {
             for child in children {
+                if !desc::visible(child, caps, warnings) {
+                    continue;
+                }
                 let ty = child.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 if !ty.is_empty() && !KNOWN_TYPES.contains(&ty.as_str()) {
-                    warnings.push(format!("form tipe asing '{ty}' di-skip"));
-                    continue;
+                    warnings.push(format!("form tipe asing '{ty}' ditampilkan generik"));
                 }
                 let mut fields = Vec::new();
                 collect_fields(child, &mut fields, warnings);
@@ -256,7 +259,7 @@ fn load_descriptors() -> (Vec<Menu>, Vec<String>, String) {
                         match parse_jg(&text) {
                             Ok(root) => {
                                 let _ = analyze(&root);
-                                menus.extend(menus_from_descriptor(&root, &mut warnings));
+                                menus.extend(menus_from_descriptor(&root, &desc::DeviceCaps::default(), &mut warnings));
                                 files += 1;
                             }
                             Err(err) => warnings.push(format!("{}: {err}", e.path().display())),
@@ -265,6 +268,7 @@ fn load_descriptors() -> (Vec<Menu>, Vec<String>, String) {
                 }
             }
             if files > 0 {
+                warnings.sort(); warnings.dedup();
                 menus.sort_by(|a, b| (a.group.clone(), a.name.clone()).cmp(&(b.group.clone(), b.name.clone())));
                 return (menus, warnings, format!("descriptor {} ({files} file .jg)", cand.display()));
             }
@@ -272,7 +276,7 @@ fn load_descriptors() -> (Vec<Menu>, Vec<String>, String) {
     }
     let text = include_str!("../../poc/fixtures/gps-7.25.2.jg");
     match parse_jg(text) {
-        Ok(root) => (menus_from_descriptor(&root, &mut warnings), warnings, "fixture tertanam GPS 7.25.2".into()),
+        Ok(root) => (menus_from_descriptor(&root, &desc::DeviceCaps::default(), &mut warnings), warnings, "fixture tertanam GPS 7.25.2".into()),
         Err(e) => (Vec::new(), vec![e], "descriptor gagal dimuat".into()),
     }
 }
@@ -568,6 +572,7 @@ struct App {
     palette_query: String,
     show_graph: bool,
     graph_prefs: HashMap<String, GraphPrefs>,
+    dark_mode: bool,
 }
 
 impl App {
@@ -624,6 +629,8 @@ impl App {
             show_graph: false,
             graph_prefs: std::fs::read_to_string(data_dir().join("graph-prefs.json"))
                 .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+            dark_mode: std::fs::read_to_string(data_dir().join("theme.txt"))
+                .map(|t| t.trim() == "dark").unwrap_or(false),
         }
     }
 
@@ -672,7 +679,7 @@ impl App {
                 ui.label(format!("SHA-256 build: {BUILD_HASH}"));
                 ui.add_space(8.0);
                 ui.label(
-                    egui::RichText::new("MTCINE #1905001  •  Cisco CCNA Enterprise  •  NOC 24/7")
+                    egui::RichText::new("Jasa Setting MikroTik & Jaringan Remote")
                         .strong(),
                 );
                 ui.label("Garansi 30 hari  •  Coba dulu 24 jam tanpa DP");
@@ -709,7 +716,17 @@ impl App {
         });
     }
 
+    fn toggle_theme(&mut self) {
+        self.dark_mode = !self.dark_mode;
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("theme.txt"), if self.dark_mode { "dark" } else { "light" });
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::D)) {
+            self.toggle_theme();
+        }
         let km = self.keymap.clone();
         if combo_matches(ctx, &km.menu_search) { self.palette_open = true; self.palette_query.clear(); }
         if combo_matches(ctx, &km.new_connection) || combo_matches(ctx, &km.quick_connect) {
@@ -859,6 +876,9 @@ impl App {
                 ui.label(&self.descriptor_src);
                 if ui.button("Shortcut (Ctrl+,)").clicked() { self.show_shortcuts = true; }
                 ui.label(if self.safe_mode { "Safe Mode ON" } else { "Safe Mode OFF" });
+                if ui.button(if self.dark_mode { "☀ Terang" } else { "☾ Gelap" }).clicked() {
+                    self.toggle_theme();
+                }
                 if ui.button("Chat WhatsApp").clicked() {
                     let _ = open::that(WA_URL);
                 }
@@ -866,8 +886,8 @@ impl App {
             ui.label(&self.status);
         });
 
-        egui::SidePanel::left("menus").default_width(270.0).show(ctx, |ui| {
-            ui.heading("Menu (dari descriptor router)");
+        egui::SidePanel::left("menus").default_width(205.0).show(ctx, |ui| {
+            ui.label(egui::RichText::new("Menu").strong().size(13.0));
             let search_resp = ui.text_edit_singleline(&mut self.search);
             if self.focus_search { search_resp.request_focus(); self.focus_search = false; }
             let search = self.search.to_lowercase();
@@ -880,10 +900,15 @@ impl App {
                         continue;
                     }
                     if menu.group != last_group {
-                        ui.label(egui::RichText::new(&menu.group).strong().color(egui::Color32::GRAY));
+                        let icon = match menu.group.as_str() {
+                            "IP" => "🌐", "IPv6" => "🌍", "System" => "⚙", "Tools" => "🔧",
+                            "Routing" => "🧭", "Switch" => "🔀", "Wireless" => "📶",
+                            "Dude" => "🗺", "IoT" => "📡", "MPLS" => "🏷", _ => "▸",
+                        };
+                        ui.label(egui::RichText::new(format!("{icon} {}", if menu.group.is_empty() { "Utama" } else { &menu.group })).strong());
                         last_group = menu.group.clone();
                     }
-                    if ui.selectable_label(i == self.selected_menu, &menu.name).clicked() {
+                    if ui.selectable_label(i == self.selected_menu, format!("    {}", menu.name)).clicked() {
                         self.selected_menu = i;
                         self.selected_form = 0;
                         self.session.selected_menu = format!("{}>{}", menu.group, menu.name);
@@ -893,7 +918,7 @@ impl App {
             });
         });
 
-        egui::SidePanel::right("addr").default_width(300.0).show(ctx, |ui| {
+        egui::SidePanel::right("addr").default_width(262.0).show(ctx, |ui| {
             ui.heading("Login Router");
             ui.label("Host / IP");
             ui.text_edit_singleline(&mut self.login_host);
@@ -1186,9 +1211,41 @@ impl App {
     }
 }
 
+fn apply_theme(ctx: &egui::Context, dark: bool) {
+    // Terang ala WinBox 3 (default SMI) / gelap ala WinBox 4.
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    if dark {
+        v.panel_fill = egui::Color32::from_rgb(30, 30, 32);
+        v.window_fill = egui::Color32::from_rgb(37, 37, 40);
+        v.extreme_bg_color = egui::Color32::from_rgb(24, 24, 26);
+        v.faint_bg_color = egui::Color32::from_rgb(45, 45, 48);
+        v.selection.bg_fill = egui::Color32::from_rgb(0, 90, 160);
+    } else {
+        v.panel_fill = egui::Color32::from_rgb(240, 240, 240);
+        v.window_fill = egui::Color32::WHITE;
+        v.extreme_bg_color = egui::Color32::WHITE;
+        v.faint_bg_color = egui::Color32::from_rgb(248, 248, 248);
+        v.selection.bg_fill = egui::Color32::from_rgb(0, 120, 215);
+    }
+    v.selection.stroke.color = egui::Color32::WHITE;
+    v.widgets.noninteractive.rounding = egui::Rounding::same(2.0);
+    v.widgets.inactive.rounding = egui::Rounding::same(2.0);
+    v.widgets.hovered.rounding = egui::Rounding::same(2.0);
+    v.widgets.active.rounding = egui::Rounding::same(2.0);
+    ctx.set_visuals(v);
+    ctx.style_mut(|st| {
+        st.spacing.item_spacing = egui::vec2(4.0, 3.0);
+        st.spacing.button_padding = egui::vec2(6.0, 2.0);
+        st.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(12.5));
+        st.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(12.5));
+        st.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
+        st.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(15.0));
+    });
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.set_visuals(egui::Visuals::light());
+        apply_theme(ctx, self.dark_mode);
         self.frames += 1;
         if let Some(path) = self.screenshot_path.clone() {
             if self.frames == 8 {
@@ -1233,6 +1290,7 @@ fn main() -> eframe::Result<()> {
         .and_then(|i| args.get(i + 1).cloned());
     let skip_splash = args.iter().any(|a| a == "--main" || a == "--graph");
     let show_graph = args.iter().any(|a| a == "--graph");
+    let force_dark = args.iter().any(|a| a == "--dark");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -1242,7 +1300,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "SMI WinBox",
         options,
-        Box::new(move |_cc| { let mut app = App::new(screenshot, skip_splash); app.show_graph = show_graph; Ok(Box::new(app)) }),
+        Box::new(move |_cc| { let mut app = App::new(screenshot, skip_splash); app.show_graph = show_graph; if force_dark { app.dark_mode = true; } Ok(Box::new(app)) }),
     )
 }
 
@@ -1272,11 +1330,12 @@ mod tests {
     fn tipe_asing_di_skip_tidak_crash() {
         let root = parse_jg("[{name:'X',group:'G',c:[{title:'F',type:'hologram2099',c:[]},{title:'Ok',type:'item',c:[{name:'A',type:'quantumfield',id:'u1'},{name:'B',type:'string',id:'s1'}]}]}]").unwrap();
         let mut warnings = Vec::new();
-        let menus = menus_from_descriptor(&root, &mut warnings);
+        let menus = menus_from_descriptor(&root, &desc::DeviceCaps::default(), &mut warnings);
         assert_eq!(menus.len(), 1);
-        assert_eq!(menus[0].forms.len(), 1);
-        assert_eq!(menus[0].forms[0].fields.len(), 1);
-        assert_eq!(warnings.len(), 2);
+        // Tipe masa depan ditampilkan generik, bukan hilang/crash.
+        assert_eq!(menus[0].forms.len(), 2);
+        assert_eq!(menus[0].forms[1].fields.len(), 2);
+        assert_eq!(warnings.len(), 3);
     }
 
     #[test]

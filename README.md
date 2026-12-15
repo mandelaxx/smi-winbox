@@ -4,7 +4,7 @@
 
 ### ⚡ Ditulis ulang dari nol dalam Rust murni oleh **Muhammad Mandela**
 
-**[settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)** — Jasa Setting MikroTik & Jaringan Remote · NOC 24/7
+**[settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)** — Jasa Setting MikroTik & Jaringan Remote
 
 [![Rust](https://img.shields.io/badge/Rust-murni-DEA584?style=for-the-badge&logo=rust&logoColor=black)](https://www.rust-lang.org/)
 [![RouterOS](https://img.shields.io/badge/RouterOS-3.xx_%E2%86%92_masa_depan-1e40af?style=for-the-badge)](#-dinamis-lintas-versi-routeros)
