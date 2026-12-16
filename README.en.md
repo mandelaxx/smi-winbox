@@ -1,0 +1,96 @@
+<div align="center">
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:b91c1c,100:0f172a&height=180&section=header&text=SMI%20WinBox&fontSize=64&fontColor=ffffff&fontAlignY=38&desc=WinBox%203%20fixed%20%C2%B7%20anti-relog%20%C2%B7%20latest%20RouterOS&descAlignY=58&descSize=16" width="100%"/>
+
+### ⚡ Classic WinBox 3, fixed for modern RouterOS — by **Muhammad Mandela**
+
+**[settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)** — MikroTik & Remote Network Setup Service
+
+**[🇮🇩 Bahasa Indonesia](README.md) · 🇬🇧 English**
+
+[![WinBox](https://img.shields.io/badge/WinBox-3.43_patched-b91c1c?style=for-the-badge)](#-what-is-this)
+[![RouterOS](https://img.shields.io/badge/RouterOS-7.25%2B_ready-1e40af?style=for-the-badge)](#-what-is-fixed)
+[![Anti-Relog](https://img.shields.io/badge/anti--relog-by_patch-15803d?style=for-the-badge)](#-what-is-fixed)
+[![Windows](https://img.shields.io/badge/Windows-32--bit_%2B_64--bit-0078d4?style=for-the-badge&logo=windows&logoColor=white)](#-how-to-use)
+
+<br/>
+
+<a href="https://wa.me/6285156228106?text=Hello%2C%20I%20want%20to%20order%20MikroTik%20setup%20service%20from%20settingmikrotikindonesia.com">
+<img src="https://img.shields.io/badge/%F0%9F%92%AC_Chat_WhatsApp-Order_MikroTik_Setup_Service-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Chat WhatsApp"/>
+</a>
+
+**30-day warranty · Try first 24 hours, no down payment · Remote work 1–3 hours**
+
+</div>
+
+---
+
+> [!IMPORTANT]
+> RouterOS 7.25+ rejects WinBox 3 and forces WinBox 4. **SMI WinBox** is WinBox 3.43 with layered patches so it still connects, does not relog, and does not crash on new fields — with the exact WinBox v3 look, menus, terminal, and workflow you already know. Supports **32-bit and 64-bit** Windows.
+
+## 🚀 What is this?
+
+A portable package containing:
+
+- 🩹 **Patched WinBox 3.43** — 11 verified patch layers applied in order to the official binary, for both 32-bit and 64-bit.
+- 👋 **SMI splash branding** — every launch shows the [settingmikrotikindonesia.com](https://settingmikrotikindonesia.com) splash with a direct WhatsApp order button.
+- 🎨 **SMI icon** on the exe, taskbar, and shortcuts.
+
+## 🩹 What is fixed
+
+| WinBox 3 problem | Fix |
+|---|---|
+| Rejected by RouterOS 7.25+ (minimum version gate) | Passes the gate, connects normally |
+| Skins/new field type parser crash | Tolerant parser, no crash |
+| Exit/relog on login | Safe session and descriptor handling |
+| Old WinBox 3 bugs | Fixed in layers |
+
+## 📦 How to use
+
+1. Download the portable package from the releases page, choose **32-bit** or **64-bit**.
+2. Extract one folder and run **SMI WinBox**.
+3. The SMI splash appears — click **Start**, patched WinBox 3 opens as usual.
+4. Connect to your router like classic WinBox v3, including RouterOS 7.25 and above.
+
+## 🔒 Safe
+
+- Patches are transparent and deterministic; package SHA-256 hashes are published for verification.
+- No extra telemetry; router credentials only go to the target router.
+- Patcher and splash launcher source are open in this repo.
+
+## ❓ FAQ
+
+**Is this official MikroTik WinBox?**
+It is based on official WinBox 3.43, patched and repackaged with SMI splash branding by Muhammad Mandela. WinBox and MikroTik are trademarks of MikroTik.
+
+**Does it work on RouterOS 7.26 and above?**
+The patches make WinBox 3 tolerant of the version gate and new fields, so versions above 7.25 connect as long as the protocol stays the same.
+
+**Why not WinBox 4?**
+Many technicians are faster and more comfortable with the WinBox v3 look and workflow. This package keeps that comfort on the latest RouterOS.
+
+## 🤝 Need MikroTik setup help?
+
+Built by a practitioner who handles ISP networks, RT/RW Net, hotspot, PPPoE, load balancing, and RouterOS troubleshooting every day.
+
+<div align="center">
+
+<a href="https://wa.me/6285156228106?text=Hello%2C%20I%20want%20to%20order%20MikroTik%20setup%20service%20from%20settingmikrotikindonesia.com">
+<img src="https://img.shields.io/badge/%F0%9F%92%AC_Chat_WhatsApp_Now-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Chat WhatsApp"/>
+</a>
+
+🌐 **[settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)** · 30-day warranty · Try first 24 hours, no down payment
+
+</div>
+
+---
+
+<div align="center">
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:b91c1c,100:0f172a&height=120&section=footer" width="100%"/>
+
+**SMI WinBox** © Muhammad Mandela — [settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)
+
+*WinBox and MikroTik are trademarks of MikroTik. This package is an independent patch and repackaging.*
+
+</div>

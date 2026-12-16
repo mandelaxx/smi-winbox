@@ -6,6 +6,8 @@
 
 **[settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)** — Jasa Setting MikroTik & Jaringan Remote
 
+**🇮🇩 Bahasa Indonesia · [🇬🇧 English](README.en.md)**
+
 <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=18&duration=2600&pause=900&color=B91C1C&center=true&vCenter=true&width=720&lines=Anti-relog+di+RouterOS+7.25%2B;Tampilan+persis+WinBox+v3;Splash+branding+SMI+tiap+dibuka;Portable+%C2%B7+satu+folder+langsung+jalan" alt="SMI WinBox highlights"/>
 
 [![WinBox](https://img.shields.io/badge/WinBox-3.43_patched-b91c1c?style=for-the-badge)](#-apa-ini)
