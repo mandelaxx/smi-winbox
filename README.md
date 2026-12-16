@@ -39,6 +39,7 @@
 
 <div align="center">
 
+![Total Download](https://img.shields.io/github/downloads/mandelaxx/smi-winbox/total?style=for-the-badge&color=dc2626)
 ![GitHub stars](https://img.shields.io/github/stars/mandelaxx/smi-winbox?style=for-the-badge&color=b91c1c)
 ![GitHub forks](https://img.shields.io/github/forks/mandelaxx/smi-winbox?style=for-the-badge&color=0f172a)
 ![GitHub last commit](https://img.shields.io/github/last-commit/mandelaxx/smi-winbox?style=for-the-badge&color=15803d)
