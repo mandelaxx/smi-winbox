@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:b91c1c,100:0f172a&height=180&section=header&text=SMI%20WinBox&fontSize=64&fontColor=ffffff&fontAlignY=38&desc=WinBox%203%20yang%20diperbaiki%20%C2%B7%20anti-relog%20%C2%B7%20RouterOS%20terbaru&descAlignY=58&descSize=16" width="100%"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:ffffff,50:dc2626,100:7f1d1d&height=180&section=header&text=SMI%20WinBox&fontSize=64&fontColor=7f1d1d&fontAlignY=38&desc=WinBox%203%20yang%20diperbaiki%20%C2%B7%20anti-relog%20%C2%B7%20RouterOS%20terbaru&descAlignY=58&descSize=16" width="100%"/>
 
 ### ⚡ WinBox 3 klasik, diperbaiki untuk RouterOS masa kini — oleh **Muhammad Mandela**
 
@@ -135,7 +135,7 @@ Paket ini dibuat oleh praktisi yang setiap hari menangani jaringan ISP, RT/RW Ne
 
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:b91c1c,100:0f172a&height=120&section=footer" width="100%"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:ffffff,50:dc2626,100:7f1d1d&height=120&section=footer" width="100%"/>
 
 **SMI WinBox** © Muhammad Mandela — [settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)
 

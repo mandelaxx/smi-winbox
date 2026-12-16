@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:b91c1c,100:0f172a&height=180&section=header&text=SMI%20WinBox&fontSize=64&fontColor=ffffff&fontAlignY=38&desc=WinBox%203%20fixed%20%C2%B7%20anti-relog%20%C2%B7%20latest%20RouterOS&descAlignY=58&descSize=16" width="100%"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:ffffff,50:dc2626,100:7f1d1d&height=180&section=header&text=SMI%20WinBox&fontSize=64&fontColor=7f1d1d&fontAlignY=38&desc=WinBox%203%20fixed%20%C2%B7%20anti-relog%20%C2%B7%20latest%20RouterOS&descAlignY=58&descSize=16" width="100%"/>
 
 ### ⚡ Classic WinBox 3, fixed for modern RouterOS — by **Muhammad Mandela**
 
@@ -87,7 +87,7 @@ Built by a practitioner who handles ISP networks, RT/RW Net, hotspot, PPPoE, loa
 
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:b91c1c,100:0f172a&height=120&section=footer" width="100%"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:ffffff,50:dc2626,100:7f1d1d&height=120&section=footer" width="100%"/>
 
 **SMI WinBox** © Muhammad Mandela — [settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)
 
