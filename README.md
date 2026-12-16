@@ -1,101 +1,50 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:b91c1c,100:0f172a&height=180&section=header&text=SMI%20WinBox&fontSize=64&fontColor=ffffff&fontAlignY=38&desc=WinBox%203%20yang%20diperbaiki%20%C2%B7%20anti-relog%20%C2%B7%20RouterOS%20terbaru&descAlignY=58&descSize=16" width="100%"/>
+# ⚡ SMI WinBox
 
-### ⚡ WinBox 3 klasik, diperbaiki untuk RouterOS masa kini — oleh **Muhammad Mandela**
+### WinBox 3.43 patched + splash branding SMI — oleh Muhammad Mandela
 
-**[settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)** — Jasa Setting MikroTik & Jaringan Remote
+**[settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)** · Jasa Setting MikroTik & Jaringan Remote
 
-<img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=18&duration=2600&pause=900&color=B91C1C&center=true&vCenter=true&width=720&lines=Anti-relog+di+RouterOS+7.25%2B;Tampilan+persis+WinBox+v3;Splash+branding+SMI+tiap+dibuka;Portable+%C2%B7+satu+folder+langsung+jalan" alt="SMI WinBox highlights"/>
-
-[![WinBox](https://img.shields.io/badge/WinBox-3.43_patched-b91c1c?style=for-the-badge)](#-apa-ini)
-[![RouterOS](https://img.shields.io/badge/RouterOS-7.25%2B_tembus-1e40af?style=for-the-badge)](#-yang-diperbaiki)
-[![Anti-Relog](https://img.shields.io/badge/anti--relog-by_patch-15803d?style=for-the-badge)](#-yang-diperbaiki)
-[![Windows](https://img.shields.io/badge/Windows-portable-0078d4?style=for-the-badge&logo=windows&logoColor=white)](#-cara-pakai)
-
-<br/>
+[![WinBox](https://img.shields.io/badge/WinBox-3.43.104.5%20patched-blue?style=for-the-badge)](#)
+[![RouterOS](https://img.shields.io/badge/RouterOS-7.25%2B%20siap-green?style=for-the-badge)](#)
+[![Anti-Relog](https://img.shields.io/badge/anti--relog-patched-red?style=for-the-badge)](#)
 
 <a href="https://wa.me/6285156228106?text=Halo%2C%20saya%20mau%20order%20jasa%20setting%20MikroTik%20dari%20settingmikrotikindonesia.com">
 <img src="https://img.shields.io/badge/%F0%9F%92%AC_Chat_WhatsApp-Order_Jasa_Setting_MikroTik-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Chat WhatsApp"/>
 </a>
-<a href="https://settingmikrotikindonesia.com">
-<img src="https://img.shields.io/badge/%F0%9F%8C%90_settingmikrotikindonesia.com-Kunjungi_Website-0f172a?style=for-the-badge" alt="Website"/>
-</a>
 
-**Garansi 30 hari · Coba dulu 24 jam tanpa DP · Pengerjaan remote 1–3 jam**
+**Garansi 30 hari · Coba dulu 24 jam tanpa DP**
 
 </div>
 
 ---
 
-> [!IMPORTANT]
-> RouterOS 7.25+ menolak WinBox 3 dan memaksa pindah ke WinBox 4. **SMI WinBox** adalah WinBox 3.43 yang di-patch berlapis supaya tetap bisa masuk, tidak relog, dan tidak crash ketemu field baru — dengan tampilan, menu, terminal, dan alur kerja **persis WinBox v3** yang sudah familiar di tangan.
+## Apa ini?
 
-## 🚀 Apa ini?
+SMI WinBox adalah WinBox 3.43 klasik yang sudah di-patch agar tetap bisa
+connect ke RouterOS 7.25+ tanpa crash/relog, dibungkus launcher splash
+branding **settingmikrotikindonesia.com** karya **Muhammad Mandela**.
+Tampilan, menu, terminal, neighbors — persis WinBox v3, karena memang WinBox v3.
 
-Paket portable berisi:
+## Yang diperbaiki patch
 
-- 🩹 **WinBox 3.43 patched** — 11 lapis patch terverifikasi hash, diterapkan berurutan ke binary resmi.
-- 👋 **Splash branding SMI** — setiap aplikasi dibuka, splash [settingmikrotikindonesia.com](https://settingmikrotikindonesia.com) menyambut dengan tombol langsung chat WhatsApp untuk order jasa setting.
-- 🎨 **Ikon SMI** di exe, taskbar, dan shortcut.
+- Connect ke RouterOS 7.25+ (gate minimum WinBox 4.3 dilewati)
+- Parser skins RouterOS baru tidak crash
+- Field tipe baru (`bigfixedpoint`, `bignumberrange`, `bigbytes`, `bytes`) tampil & bisa di-apply
+- CMR RouterOS 7.26, ikon menu lengkap
+- Ctrl+wheel zoom, judul jendela versi dinamis, grouping counter
+- Opsi "Use UTF-8"
 
-Siapa pun yang membuka aplikasi ini tahu siapa pembuat paketnya dan ke mana harus menghubungi.
+## Cara pakai
 
-## 🩹 Yang diperbaiki
+Jalankan `SMI-WinBox.exe` → splash SMI → tombol **Mulai** membuka WinBox patched.
+Tombol Chat WhatsApp dan Website tersedia di splash untuk order jasa setting.
 
-| Masalah WinBox 3 | Perbaikan |
-|---|---|
-| Ditolak RouterOS 7.25+ (gate versi minimum) | Lolos gate, tetap bisa connect |
-| Crash parser skins/field tipe baru | Parser toleran, tidak tumbang |
-| Keluar/relog saat login | Session dan descriptor ditangani aman |
-| Bug lama WinBox 3 | Diperbaiki berlapis |
+## Jasa setting MikroTik
 
-## 📦 Cara pakai
-
-1. Unduh paket portable dari halaman rilis / hubungi WhatsApp di atas.
-2. Ekstrak satu folder, jalankan **SMI WinBox**.
-3. Splash SMI muncul — klik **Mulai**, WinBox 3 patched terbuka persis seperti biasa.
-4. Connect ke router seperti WinBox v3 pada umumnya, termasuk RouterOS 7.25 ke atas.
-
-## 🔒 Aman
-
-- Patch diterapkan transparan dan deterministik, hash SHA-256 paket dipublikasikan untuk verifikasi.
-- Tanpa telemetri tambahan, kredensial router hanya pergi ke router tujuan.
-- Source patcher dan launcher splash terbuka di repo ini.
-
-## ❓ FAQ
-
-**Apakah ini WinBox resmi MikroTik?**
-Basisnya WinBox 3.43 resmi MikroTik yang di-patch dan dikemas ulang dengan splash branding SMI oleh Muhammad Mandela. WinBox dan MikroTik adalah merek dagang MikroTik.
-
-**Bisa untuk RouterOS 7.26 ke atas?**
-Patch-nya membuat WinBox 3 toleran terhadap gate versi dan field baru, jadi versi di atas 7.25 tetap bisa dimasuki selama protokolnya sama.
-
-**Kenapa bukan WinBox 4?**
-Karena banyak teknisi lebih cepat dan nyaman dengan tampilan serta alur WinBox v3. Paket ini mempertahankan kenyamanan itu di RouterOS terbaru.
-
-## 🤝 Butuh jasa setting MikroTik?
-
-Paket ini dibuat oleh praktisi yang setiap hari menangani jaringan ISP, RT/RW Net, hotspot, PPPoE, load balancing, dan troubleshooting RouterOS.
-
-<div align="center">
-
-<a href="https://wa.me/6285156228106?text=Halo%2C%20saya%20mau%20order%20jasa%20setting%20MikroTik%20dari%20settingmikrotikindonesia.com">
-<img src="https://img.shields.io/badge/%F0%9F%92%AC_Chat_WhatsApp_Sekarang-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Chat WhatsApp"/>
-</a>
-
-🌐 **[settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)** · Garansi 30 hari · Coba dulu 24 jam tanpa DP · Pengerjaan remote 1–3 jam
-
-</div>
+Butuh bantuan setting jaringan? Chat WhatsApp di atas atau kunjungi
+[settingmikrotikindonesia.com](https://settingmikrotikindonesia.com).
 
 ---
-
-<div align="center">
-
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:b91c1c,100:0f172a&height=120&section=footer" width="100%"/>
-
-**SMI WinBox** © Muhammad Mandela — [settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)
-
-*WinBox dan MikroTik adalah merek dagang MikroTik. Paket ini adalah hasil patch dan pengemasan ulang independen.*
-
-</div>
+*WinBox dan MikroTik adalah merek dagang MikroTik. Proyek ini tidak berafiliasi dengan MikroTik.*
