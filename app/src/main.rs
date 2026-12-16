@@ -3444,6 +3444,35 @@ impl eframe::App for App {
     }
 }
 
+fn b64_decode(input: &str) -> Vec<u8> {
+    let mut table = [255u8; 256];
+    for (i, c) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        .iter()
+        .enumerate()
+    {
+        table[*c as usize] = i as u8;
+    }
+    let mut out = Vec::new();
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for &c in input.as_bytes() {
+        if c == b'=' || c.is_ascii_whitespace() {
+            continue;
+        }
+        let v = table[c as usize];
+        if v == 255 {
+            continue;
+        }
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let screenshot = args
@@ -3467,7 +3496,7 @@ fn main() -> eframe::Result<()> {
     };
     let show_graph = args.iter().any(|a| a == "--graph");
     let force_dark = args.iter().any(|a| a == "--dark");
-    let icon = image::load_from_memory(include_bytes!("../assets/icon-256.png"))
+    let icon = image::load_from_memory(&b64_decode(include_str!("../assets/icon-256.png.b64")))
         .ok()
         .map(|img| {
             let rgba = img.to_rgba8();
