@@ -17,6 +17,14 @@
 
 <br/>
 
+
+<a href="https://github.com/mandelaxx/smi-winbox/releases/latest">
+<img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_DOWNLOAD-SMI_WinBox_Portable_(32--bit_%2B_64--bit)-b91c1c?style=for-the-badge" alt="Download SMI WinBox"/>
+</a>
+
+**Satu paket portable untuk Windows 32-bit & 64-bit** — launcher memilih otomatis.
+64-bit: WinBox 3.43.104.5 patched. 32-bit: WinBox 3.43.
+
 <a href="https://wa.me/6285156228106?text=Halo%2C%20saya%20mau%20order%20jasa%20setting%20MikroTik%20dari%20settingmikrotikindonesia.com">
 <img src="https://img.shields.io/badge/%F0%9F%92%AC_Chat_WhatsApp-Order_Jasa_Setting_MikroTik-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Chat WhatsApp"/>
 </a>
