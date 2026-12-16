@@ -70,6 +70,26 @@ Siapa pun yang membuka aplikasi ini tahu siapa pembuat paketnya dan ke mana haru
 | Keluar/relog saat login | Session dan descriptor ditangani aman |
 | Bug lama WinBox 3 | Diperbaiki berlapis |
 
+## ✨ Fitur patch lengkap
+
+Semua fitur patch WinBox 3.43 untuk RouterOS 7.25+:
+
+| Fitur | Keterangan |
+|---|---|
+| 🔓 **Tembus RouterOS 7.25+** | Gate versi minimum WinBox 4.3 dilewati, tetap bisa connect |
+| 🧯 **Parser skins dimatikan** | Skins hasil WinBox 4 tidak lagi membuat crash |
+| 🖼️ **Ikon tertanam di exe** | Set standar, Switch, dan menu CMR |
+| 📊 **CMR jalan** | Tabel CMR, Dashboard, dan field-nya tampil benar (RouterOS 7.26) |
+| 🕐 **NTP Client → Peers** | Field Time/Offset/Delay tampil lagi |
+| 🛣️ **Routing → Num Set → Range** | Apply tidak lagi menolak Range |
+| 📜 **Policy Rules** | Tidak ada tanda merah saat pertama dibuka |
+| 🏓 **Ping & Traceroute** | Field Interface/VRF yang hilang dikembalikan |
+| 💾 **Editor bytes/bigbytes** | Parsing dan Apply pulih, termasuk Container Shm Size |
+| 🐳 **Container ENV** | Widget TZ rusak disembunyikan |
+| 🔍 **ESR usability pack** | Ctrl+wheel zoom, judul jendela dinamis, grouping counter, seleksi Log Entry |
+| 📶 **WiFi Configuration** | Simpan tidak lagi mengirim nilai kosong |
+| 🌐 **Opsi Use UTF-8** | Kompatibilitas data non-Inggris dari WinBox 4 |
+
 ## 📦 Cara pakai
 
 1. Unduh paket portable dari halaman rilis / hubungi WhatsApp di atas.

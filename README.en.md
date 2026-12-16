@@ -45,6 +45,26 @@ A portable package containing:
 | Exit/relog on login | Safe session and descriptor handling |
 | Old WinBox 3 bugs | Fixed in layers |
 
+## ✨ Full patch features
+
+All WinBox 3.43 patch features for RouterOS 7.25+:
+
+| Feature | Details |
+|---|---|
+| 🔓 **Connects to RouterOS 7.25+** | Minimum WinBox 4.3 gate bypassed |
+| 🧯 **Skins parser disabled** | WinBox 4 skins no longer crash the client |
+| 🖼️ **Icons embedded in exe** | Standard set, Switch, and CMR menu icons |
+| 📊 **CMR works** | CMR tables, Dashboard, and fields render properly (RouterOS 7.26) |
+| 🕐 **NTP Client → Peers** | Time/Offset/Delay fields render again |
+| 🛣️ **Routing → Num Set → Range** | Apply no longer rejects Range input |
+| 📜 **Policy Rules** | No red mark on first open |
+| 🏓 **Ping & Traceroute** | Missing Interface/VRF fields restored |
+| 💾 **bytes/bigbytes editors** | Parsing and Apply restored, including Container Shm Size |
+| 🐳 **Container ENV** | Broken TZ widget hidden |
+| 🔍 **ESR usability pack** | Ctrl+wheel zoom, dynamic window title, counter grouping, Log Entry selection |
+| 📶 **WiFi Configuration** | Saving no longer submits empty values |
+| 🌐 **Use UTF-8 option** | Compatibility for non-English data written by WinBox 4 |
+
 ## 📦 How to use
 
 1. Download the portable package from the releases page, choose **32-bit** or **64-bit**.
