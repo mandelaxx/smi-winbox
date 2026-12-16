@@ -72,6 +72,9 @@ All WinBox 3.43 patch features for RouterOS 7.25+:
 3. The SMI splash appears — click **Start**, patched WinBox 3 opens as usual.
 4. Connect to your router like classic WinBox v3, including RouterOS 7.25 and above.
 
+> [!TIP]
+> **Seeing SmartScreen "Windows protected your PC"?** That is normal for an unsigned downloaded file (Mark of the Web). Make sure you downloaded from this repo, then choose **More info → Run anyway**. The SMI WinBox launcher also offers to unblock the WinBox file (same as **Unblock**) with your consent before launching. Cleanest manual way: before extracting, right-click `SMI-WinBox-Portable.zip` → **Properties** → tick **Unblock** → **OK**, then extract. Or in PowerShell: `Get-ChildItem .\SMI-WinBox-Portable -Recurse | Unblock-File`.
+
 ## 🔒 Safe
 
 - Patches are transparent and deterministic; package SHA-256 hashes are published for verification.

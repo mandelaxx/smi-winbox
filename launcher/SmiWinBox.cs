@@ -1,4 +1,4 @@
-using System; using System.ComponentModel; using System.Diagnostics; using System.Drawing; using System.IO; using System.Windows.Forms;
+using System; using System.ComponentModel; using System.Diagnostics; using System.Drawing; using System.IO; using System.Runtime.InteropServices; using System.Windows.Forms;
 class SmiWinBox : Form {
   public SmiWinBox(){
     Text="SMI WinBox"; Width=640; Height=460; StartPosition=FormStartPosition.CenterScreen;
@@ -28,13 +28,36 @@ class SmiWinBox : Form {
         "SMI WinBox",MessageBoxButtons.OK,MessageBoxIcon.Warning);
       return;
     }
+    // Mark of the Web: file hasil unduhan ditandai Zone.Identifier, SmartScreen
+    // bisa memblokir exe tanpa tanda tangan. Minta persetujuan eksplisit dulu,
+    // jangan diam-diam mencabut tanda dan jangan biarkan user bingung di 1223.
+    if(HasMotw(exe)){
+      var pilih=MessageBox.Show(this,
+        "Windows menandai file WinBox ini sebagai unduhan dari internet (Mark of the Web), jadi SmartScreen bisa memblokirnya.\n\n"+
+        "Pastikan paket ini kamu unduh dari github.com/mandelaxx/smi-winbox.\n\n"+
+        "Ya = buka blokir file WinBox di folder ini (sama seperti Unblock di Properties), lalu jalankan.\n"+
+        "Tidak = jalankan tanpa membuka blokir (bila SmartScreen muncul, pilih More info, lalu Run anyway).\n"+
+        "Batal = tidak jadi menjalankan.",
+        "SMI WinBox — file unduhan dari internet",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Information);
+      if(pilih==DialogResult.Cancel) return;
+      if(pilih==DialogResult.Yes){
+        bool ok=RemoveMotw(exe);
+        foreach(var nama in new[]{"winbox64.v3.43p11.exe","winbox32.v3.43.exe"}){
+          var lain=Path.Combine(dir,nama);
+          if(File.Exists(lain)) RemoveMotw(lain);
+        }
+        if(!ok) MessageBox.Show(this,
+          "Blokir file belum bisa dibuka otomatis.\n\nCara manual: klik kanan file zip paket ini, pilih Properties, centang Unblock, klik OK, lalu ekstrak ulang. Atau tetap lanjut dan pilih More info > Run anyway bila SmartScreen muncul.",
+          "SMI WinBox",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+      }
+    }
     try{
       Process.Start(new ProcessStartInfo(exe){WorkingDirectory=dir});
       Close();
     }catch(Win32Exception ex){
       // 1223 = ERROR_CANCELLED (UAC/SmartScreen dibatalkan), 5 = akses ditolak
       string sebab = ex.NativeErrorCode==1223
-        ? "Windows meminta izin menjalankan WinBox dan izin itu dibatalkan.\n\nKlik Coba Lagi, lalu pilih Ya / Run anyway pada prompt Windows."
+        ? "Windows meminta izin menjalankan WinBox dan izin itu dibatalkan.\n\nKlik Coba Lagi. Bila muncul SmartScreen \"Windows protected your PC\", pilih More info, lalu Run anyway. Bila muncul UAC, pilih Ya."
         : ex.NativeErrorCode==5
         ? "Windows menolak menjalankan WinBox (akses ditolak).\n\nCoba ekstrak paket ke folder lain (mis. Desktop), atau klik kanan SMI-WinBox.exe lalu Run as administrator."
         : "WinBox gagal dijalankan: "+ex.Message+"\n\nKlik Coba Lagi. Bila tetap gagal, ekstrak ulang paketnya lalu jalankan lagi.";
@@ -46,6 +69,16 @@ class SmiWinBox : Form {
         "SMI WinBox belum bisa dibuka",MessageBoxButtons.RetryCancel,MessageBoxIcon.Warning);
       if(r==DialogResult.Retry) StartWinBox();
     }
+  }
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+  static extern uint GetFileAttributes(string path);
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+  static extern bool DeleteFile(string path);
+  static bool HasMotw(string exe){
+    try{ return GetFileAttributes(exe+":Zone.Identifier")!=0xFFFFFFFF; }catch{ return false; }
+  }
+  static bool RemoveMotw(string exe){
+    try{ return !HasMotw(exe) || DeleteFile(exe+":Zone.Identifier"); }catch{ return false; }
   }
   void OpenUrl(string url,string nama){
     try{ Process.Start(url); }
