@@ -42,68 +42,135 @@ fn num(v: Option<&Jg>) -> Option<i64> {
     }
 }
 
+/// Id field descriptor sebagai string kunci nilai. Hampir semua
+/// id berbentuk string ('u1', 'sb0005'), tapi toggle Simple/
+/// Advanced Mode PPP Client (Batch 19, pola sama Wireless)
+/// ber-id numerik `id:1001` — satu-satunya field ber-id numerik
+/// di 7.25.2. Membaca id hanya sebagai string membuang field
+/// itu diam-diam (total PPP form[0:14] jadi 186, bukan 187
+/// inventaris) dan cond `adv` atas umode tidak pernah punya
+/// nilai penentu. Id numerik dinormalkan ke teks desimalnya.
+pub fn node_id(node: &Jg) -> Option<String> {
+    match node.get("id") {
+        Some(Jg::Str(s)) if !s.is_empty() => Some(s.clone()),
+        Some(Jg::Num(n)) => Some(format!("{}", *n as i64)),
+        _ => None,
+    }
+}
+
+/// Evaluasi pred tri-state: `None` = capability belum diketahui.
+/// Batch 7: caps kosong tidak boleh menyembunyikan form lewat
+/// negasi — `not arch smips` (MACsec/Profiles Interfaces) dengan
+/// arch belum diketahui harus tampil, bukan hilang diam-diam.
+fn eval_pred_opt(
+    pred: &Jg,
+    caps: &DeviceCaps,
+    warnings: &mut Vec<String>,
+) -> Option<bool> {
+    let ty = pred.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    match ty {
+        "not" => match pred.get("pred") {
+            Some(inner) => eval_pred_opt(inner, caps, warnings).map(|v| !v),
+            None => Some(true),
+        },
+        // Bentuk nyata: {type:'or',pred:[...]} (list di bawah pred).
+        "or" => {
+            let items = pred
+                .get("pred")
+                .and_then(|c| c.as_array())
+                .or_else(|| pred.get("c").and_then(|c| c.as_array()));
+            match items {
+                Some(items) => {
+                    let mut unknown = false;
+                    for i in items {
+                        match eval_pred_opt(i, caps, warnings) {
+                            Some(true) => return Some(true),
+                            None => unknown = true,
+                            Some(false) => {}
+                        }
+                    }
+                    if unknown { None } else { Some(false) }
+                }
+                None => Some(true),
+            }
+        }
+        "and" => match pred.get("c").and_then(|c| c.as_array()) {
+            Some(items) => {
+                let mut unknown = false;
+                for i in items {
+                    match eval_pred_opt(i, caps, warnings) {
+                        Some(false) => return Some(false),
+                        None => unknown = true,
+                        Some(true) => {}
+                    }
+                }
+                if unknown { None } else { Some(true) }
+            }
+            None => Some(true),
+        },
+        "arch" => {
+            let want = pred.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            if caps.arch.is_empty() { None } else { Some(caps.arch == want) }
+        }
+        "board" | "daughterboard" => {
+            let want = pred.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            // re:1 = pola regex; tanpa mesin regex, cocokkan substring
+            // pola sederhana.
+            if caps.board.is_empty() {
+                None
+            } else {
+                Some(caps.board.contains(want))
+            }
+        }
+        "syscap" => match num(pred.get("value")) {
+            Some(v) if !caps.syscaps.is_empty() => Some(caps.syscaps.contains(&v)),
+            _ => None,
+        },
+        "addon" => {
+            let want = pred.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            if caps.addons.is_empty() {
+                None
+            } else {
+                Some(caps.addons.contains(want))
+            }
+        }
+        // Bentuk nyata: {type:'quickset',bit:1} bitmask mode Quick Set.
+        "quickset" => match (caps.quickset_bits, num(pred.get("bit"))) {
+            (Some(bits), Some(bit)) if bit >= 0 && bit < 63 => {
+                Some(bits & (1i64 << bit) != 0)
+            }
+            _ => None,
+        },
+        // Bentuk nyata tanpa value: router mendukung pesan support.
+        "supportmsgid" => Some(caps.support_msgs_known),
+        // Pred nilai dinamis & penanda client: bukan visibilitas menu.
+        "slot" | "bitmap" | "number" | "bool" | "string" | "numarrayany" | "winbox"
+        | "message" | "object" => Some(true),
+        "" => Some(true),
+        other => {
+            warnings.push(format!("pred tipe asing '{other}' dianggap tampil"));
+            Some(true)
+        }
+    }
+}
+
 /// Evaluasi satu node pred terhadap capability perangkat.
 /// Bentuk terobservasi di descriptor 7.25.2: not, or, arch, board,
 /// syscap, addon, quickset, supportmsgid, winbox, message, plus
 /// pred nilai (slot/bitmap/number/bool/string/numarrayany) yang
 /// dipakai filter nilai dinamis, bukan visibilitas menu.
+/// Capability belum diketahui = tampil (tidak hilang diam-diam).
 pub fn eval_pred(pred: &Jg, caps: &DeviceCaps, warnings: &mut Vec<String>) -> bool {
-    let ty = pred.get("type").and_then(|t| t.as_str()).unwrap_or("");
-    match ty {
-        "not" => match pred.get("pred") {
-            Some(inner) => !eval_pred(inner, caps, warnings),
-            None => true,
-        },
-        // Bentuk nyata: {type:'or',pred:[...]} (list di bawah pred).
-        "or" => match pred.get("pred").and_then(|c| c.as_array()) {
-            Some(items) => items.iter().any(|i| eval_pred(i, caps, warnings)),
-            None => match pred.get("c").and_then(|c| c.as_array()) {
-                Some(items) => items.iter().any(|i| eval_pred(i, caps, warnings)),
-                None => true,
-            },
-        },
-        "and" => match pred.get("c").and_then(|c| c.as_array()) {
-            Some(items) => items.iter().all(|i| eval_pred(i, caps, warnings)),
-            None => true,
-        },
-        "arch" => {
-            let want = pred.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            caps.arch.is_empty() || caps.arch == want
-        }
-        "board" => {
-            let want = pred.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            // re:1 = pola regex; tanpa mesin regex, cocokkan substring
-            // pola sederhana. Board belum diketahui = tampil.
-            caps.board.is_empty() || caps.board.contains(want)
-        }
-        "syscap" => match num(pred.get("value")) {
-            Some(v) => caps.syscaps.is_empty() || caps.syscaps.contains(&v),
-            None => true,
-        },
-        "addon" => {
-            let want = pred.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            caps.addons.is_empty() || caps.addons.contains(want)
-        }
-        // Bentuk nyata: {type:'quickset',bit:1} bitmask mode Quick Set.
-        "quickset" => match (caps.quickset_bits, num(pred.get("bit"))) {
-            (Some(bits), Some(bit)) if bit >= 0 && bit < 63 => bits & (1i64 << bit) != 0,
-            _ => true,
-        },
-        // Bentuk nyata tanpa value: router mendukung pesan support.
-        "supportmsgid" => caps.support_msgs_known,
-        "daughterboard" => {
-            let want = pred.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            caps.board.is_empty() || caps.board.contains(want)
-        }
-        // Pred nilai dinamis & penanda client: bukan visibilitas menu.
-        "slot" | "bitmap" | "number" | "bool" | "string" | "numarrayany" | "winbox"
-        | "message" | "object" => true,
-        "" => true,
-        other => {
-            warnings.push(format!("pred tipe asing '{other}' dianggap tampil"));
-            true
-        }
-    }
+    eval_pred_opt(pred, caps, warnings).unwrap_or(true)
+}
+
+/// Flag numerik descriptor (`hide`, `nonaddable`, `ro`, `nonpublic`,
+/// `hidedynamicly`, `makero`): benar bila ada dan bukan nol.
+/// Catatan Batch 7: `hide:1` pada form berarti sub-form contextmenu
+/// (bukan tab utama) dan `hide:1` pada cond BUKAN inversi pred —
+/// keduanya ditangani pemanggil, bukan `visible()` di bawah.
+pub fn node_flag(node: &Jg, key: &str) -> bool {
+    matches!(node.get(key), Some(Jg::Num(n)) if *n != 0.0)
 }
 
 /// Menu/form tampil bila tidak ada pred atau pred-nya lulus.
@@ -219,9 +286,20 @@ mod tests {
         // Tipe masa depan: tampil + peringatan, bukan crash.
         assert!(eval_pred(&parse_jg("{type:'hologram2099',value:1}").unwrap(), &caps(), &mut w));
         assert_eq!(w.len(), 1);
-        // Caps belum diketahui: menu tidak hilang diam-diam.
+        // Caps belum diketahui: menu tidak hilang diam-diam, termasuk
+        // lewat negasi (Batch 7: MACsec/Profiles not-arch-smips).
         assert!(eval_pred(
             &parse_jg("{type:'arch',value:'smips'}").unwrap(),
+            &DeviceCaps::default(),
+            &mut w
+        ));
+        assert!(eval_pred(
+            &parse_jg("{type:'not',pred:{type:'arch',value:'smips'}}").unwrap(),
+            &DeviceCaps::default(),
+            &mut w
+        ));
+        assert!(eval_pred(
+            &parse_jg("{type:'not',pred:{type:'syscap',value:49}}").unwrap(),
             &DeviceCaps::default(),
             &mut w
         ));

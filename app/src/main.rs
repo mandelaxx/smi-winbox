@@ -3,13 +3,19 @@
 //! Splash branding + WhatsApp tiap dibuka, renderer generik descriptor .jg,
 //! sesi ringan anti-relog, parser toleran lintas RouterOS.
 
+mod cond;
 mod desc;
+mod interfaces;
+mod engine;
+mod field;
+mod safe_mode;
+mod neighbor;
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use smi_winbox_poc::jg::{analyze, parse_jg, Jg, KNOWN_TYPES};
-use std::collections::HashMap;
+use smi_winbox_poc::jg::{analyze, parse_jg, Jg};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -143,102 +149,9 @@ fn save_session(s: &Session) {
     }
 }
 
-// ---------- Model descriptor generik ----------
-#[derive(Debug, Clone, Default)]
-struct Field {
-    name: String,
-    ty: String,
-    id: String,
-    read_only: bool,
-    options: Vec<String>,
-}
-#[derive(Debug, Clone, Default)]
-struct Form {
-    title: String,
-    ty: String,
-    fields: Vec<Field>,
-}
-#[derive(Debug, Clone, Default)]
-struct Menu {
-    group: String,
-    name: String,
-    forms: Vec<Form>,
-}
-
-fn collect_fields(node: &Jg, out: &mut Vec<Field>, warnings: &mut Vec<String>) {
-    match node {
-        Jg::Array(items) => items.iter().for_each(|i| collect_fields(i, out, warnings)),
-        Jg::Object(_) => {
-            let ty = node.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            if !ty.is_empty() && !KNOWN_TYPES.contains(&ty) {
-                warnings.push(format!("tipe asing '{ty}' ditampilkan generik"));
-            }
-            if let (Some(id), true) = (node.get("id").and_then(|v| v.as_str()), !ty.is_empty()) {
-                let mut options = Vec::new();
-                if let Some(map) = node.get("values").and_then(|v| v.get("map")) {
-                    match map {
-                        Jg::Array(a) => options = a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
-                        Jg::Object(p) => options = p.iter().filter_map(|(_, v)| v.as_str().map(String::from)).collect(),
-                        _ => {}
-                    }
-                }
-                out.push(Field {
-                    name: node.get("name").and_then(|v| v.as_str()).unwrap_or(id).into(),
-                    ty: ty.into(),
-                    id: id.into(),
-                    read_only: matches!(node.get("ro"), Some(Jg::Num(n)) if *n != 0.0),
-                    options,
-                });
-            }
-            for key in ["c", "panes", "request", "views", "model", "status"] {
-                if let Some(child) = node.get(key) {
-                    collect_fields(child, out, warnings);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn menus_from_descriptor(root: &Jg, caps: &desc::DeviceCaps, warnings: &mut Vec<String>) -> Vec<Menu> {
-    let mut menus = Vec::new();
-    let Some(items) = root.as_array() else { return menus };
-    for item in items {
-        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if name.is_empty() || !desc::visible(item, caps, warnings) {
-            continue;
-        }
-        let mut forms = Vec::new();
-        if let Some(children) = item.get("c").and_then(|v| v.as_array()) {
-            for child in children {
-                if !desc::visible(child, caps, warnings) {
-                    continue;
-                }
-                let ty = child.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if !ty.is_empty() && !KNOWN_TYPES.contains(&ty.as_str()) {
-                    warnings.push(format!("form tipe asing '{ty}' ditampilkan generik"));
-                }
-                let mut fields = Vec::new();
-                collect_fields(child, &mut fields, warnings);
-                forms.push(Form {
-                    title: child
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&name)
-                        .to_string(),
-                    ty,
-                    fields,
-                });
-            }
-        }
-        menus.push(Menu {
-            group: item.get("group").and_then(|v| v.as_str()).unwrap_or("").into(),
-            name,
-            forms,
-        });
-    }
-    menus
-}
+// Model descriptor generik (Field/Form/Menu/collect/menus) ada di
+// interfaces.rs — dipakai UI dan fixture Batch 7 yang sama.
+use interfaces::{collect_fields, menus_from_descriptor, Field, Form, Menu};
 
 fn load_descriptors() -> (Vec<Menu>, Vec<String>, String) {
     // Urutan: env SMI_JG_DIR -> inventaris repo (dev) -> fixture tertanam.
@@ -533,6 +446,7 @@ fn apply_graph_prefs(series: &[GraphSeries], prefs: &GraphPrefs) -> Vec<GraphSer
 enum Screen {
     Splash,
     Main,
+    Gallery,
 }
 
 struct App {
@@ -551,7 +465,9 @@ struct App {
     selected_menu: usize,
     selected_form: usize,
     values: HashMap<String, String>,
-    checks: HashMap<String, bool>,
+    field_states: HashMap<String, field::FieldState>,
+    gallery: Vec<(String, field::FieldSpec, String)>,
+    gallery_states: Vec<field::FieldState>,
     search: String,
     terminal: Vec<String>,
     terminal_input: String,
@@ -561,7 +477,9 @@ struct App {
     frames: u32,
     keymap: Keymap,
     show_shortcuts: bool,
-    safe_mode: bool,
+    /// Safe Mode per sesi (Batch 4): state machine + antrean CRUD
+    /// tertahan; commit/rollback ke engine mock, belum router nyata.
+    safe_mode: safe_mode::SafeMode,
     focus_search: bool,
     col_widths: HashMap<String, [f32; 4]>,
     freeze_first_col: bool,
@@ -573,6 +491,58 @@ struct App {
     show_graph: bool,
     graph_prefs: HashMap<String, GraphPrefs>,
     dark_mode: bool,
+    cond_state: cond::CondState,
+    runtime: Option<FormRuntime>,
+    runtime_key: String,
+    mock_server: Option<engine::MockServer>,
+    session_engine: engine::SessionEngine,
+    comment_draft: String,
+    neighbors: neighbor::Registry,
+    show_neighbors: bool,
+    neighbor_selected: Option<String>,
+    neighbor_filter: String,
+    mac_connect: neighbor::MacConnect,
+    mac_last_tick: Option<Instant>,
+    discovery: Option<neighbor::Discovery>,
+}
+
+/// Runtime engine satu form (Batch 6 + CRUD Batch 2, data mock).
+struct FormRuntime {
+    store: engine::MapStore,
+    item: engine::ItemStore,
+    dialog: Option<engine::EditDialog>,
+    selected_row: Option<u64>,
+    doit: engine::DoitEngine,
+    query: engine::QueryEngine,
+    action: engine::ActionEngine,
+    wizard: engine::SetupWizard,
+    terminal: engine::TerminalEngine,
+    last_tick: Instant,
+}
+
+impl FormRuntime {
+    fn new(form: &Form) -> Self {
+        let defaults: BTreeMap<String, String> = interfaces::defaults_map(&form.fields);
+        let columns: Vec<String> = form.fields.iter().take(8).map(|f| f.name.clone()).collect();
+        let steps: Vec<String> = cond::split_tabs(
+            form.node.get("c").and_then(|c| c.as_array()).unwrap_or(&[]),
+        )
+        .into_iter()
+        .map(|(title, _)| title)
+        .collect();
+        Self {
+            store: engine::MapStore::seeded(&defaults, 3),
+            item: engine::ItemStore::new(defaults),
+            dialog: None,
+            selected_row: None,
+            doit: engine::DoitEngine::default(),
+            query: engine::QueryEngine::new(columns),
+            action: engine::ActionEngine::default(),
+            wizard: engine::SetupWizard::new(steps),
+            terminal: engine::TerminalEngine::default(),
+            last_tick: Instant::now(),
+        }
+    }
 }
 
 impl App {
@@ -596,14 +566,22 @@ impl App {
             login_host: session.last_host.clone(),
             login_user: "admin".into(),
             login_password: String::new(),
-            status: "Belum terhubung. Login nyata menunggu target CHR/router uji (belum terbukti).".into(),
+            status: "Belum terhubung. Engine sesi teruji melawan mock lokal; login router nyata menunggu kredensial/target uji.".into(),
             menus,
             warnings,
             descriptor_src,
             selected_menu,
             selected_form: 0,
             values: HashMap::new(),
-            checks: HashMap::new(),
+            field_states: HashMap::new(),
+            gallery: field::gallery_rows()
+                .into_iter()
+                .chain(field::gallery_rows_adv())
+                .collect(),
+            gallery_states: vec![
+                field::FieldState::default();
+                field::gallery_rows().len() + field::gallery_rows_adv().len()
+            ],
             search: String::new(),
             terminal: vec![
                 "SMI WinBox Terminal (mock lokal — belum terhubung router nyata)".into(),
@@ -616,7 +594,7 @@ impl App {
             frames: 0,
             keymap: Keymap::load(),
             show_shortcuts: false,
-            safe_mode: false,
+            safe_mode: safe_mode::SafeMode::new(),
             focus_search: false,
             col_widths: std::fs::read_to_string(data_dir().join("table-layout.json"))
                 .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
@@ -631,6 +609,19 @@ impl App {
                 .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             dark_mode: std::fs::read_to_string(data_dir().join("theme.txt"))
                 .map(|t| t.trim() == "dark").unwrap_or(false),
+            cond_state: cond::CondState::default(),
+            runtime: None,
+            runtime_key: String::new(),
+            mock_server: None,
+            session_engine: engine::SessionEngine::new(),
+            comment_draft: String::new(),
+            neighbors: neighbor::Registry::new(),
+            show_neighbors: false,
+            neighbor_selected: None,
+            neighbor_filter: String::new(),
+            mac_connect: neighbor::MacConnect::default(),
+            mac_last_tick: None,
+            discovery: None,
         }
     }
 
@@ -716,11 +707,137 @@ impl App {
         });
     }
 
+    fn gallery_ui(&mut self, ctx: &egui::Context) {
+        // Galeri widget H-FIELD inti (Batch 5): tampil -> edit -> simpan,
+        // kolom kanonik membuktikan nilai wire yang tersimpan.
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Galeri Widget Field — 75 Tipe Inventaris SMI WinBox");
+                if ui.button(if self.dark_mode { "☀ Terang" } else { "☾ Gelap" }).clicked() {
+                    self.toggle_theme();
+                }
+                if ui.button("Ke aplikasi").clicked() {
+                    self.screen = Screen::Main;
+                }
+            });
+            ui.label("Edit nilai; kolom Kanonik = nilai tersimpan yang dibaca balik identik. Secret/password tersamar, tombol Lihat untuk membuka.");
+            ui.separator();
+            egui::ScrollArea::both().show(ui, |ui| {
+                egui::Grid::new("gallery").num_columns(4).striped(true)
+                    .min_col_width(190.0).show(ui, |ui| {
+                        ui.strong("Tipe");
+                        ui.strong("Widget (edit)");
+                        ui.strong("Kanonik tersimpan");
+                        ui.strong("Tampil");
+                        ui.end_row();
+                        for i in 0..self.gallery.len() {
+                            let (name, spec, canon) = &mut self.gallery[i];
+                            let state = &mut self.gallery_states[i];
+                            ui.label(name.clone());
+                            field::field_widget(ui, &name.clone(), spec, canon, state, false, 240.0);
+                            ui.monospace(if canon.is_empty() { "(kosong/unset)".into() } else { canon.clone() });
+                            ui.label(field::display(spec, canon));
+                            ui.end_row();
+                        }
+                    });
+            });
+        });
+    }
+
     fn toggle_theme(&mut self) {
         self.dark_mode = !self.dark_mode;
         let dir = data_dir();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("theme.txt"), if self.dark_mode { "dark" } else { "light" });
+    }
+
+    /// Toggle Safe Mode (shortcut/palette/tombol banner): OFF ->
+    /// ON menahan CRUD di antrean; ON -> lepas = commit antrean ke
+    /// engine mock form pemilik antrean. Mock/offline: belum ada
+    /// router nyata, commit bukan ke RouterOS.
+    fn toggle_safe_mode(&mut self) {
+        if !self.safe_mode.is_on() {
+            self.safe_mode.enable();
+            self.status =
+                "Safe Mode ON (mock/offline) — perubahan CRUD tertahan di antrean, belum diterapkan. Lepas = commit, putus sesi = rollback."
+                    .into();
+            return;
+        }
+        let queued = self.safe_mode.queued_len();
+        if queued > 0 {
+            let scope_ok = self.runtime.is_some()
+                && self.safe_mode.scope() == Some(self.runtime_key.as_str());
+            if !scope_ok {
+                self.status = format!(
+                    "Safe Mode tetap ON: {queued} perubahan tertahan milik form '{}'. Buka form itu lagi untuk commit, atau putus sesi untuk rollback.",
+                    self.safe_mode.scope().unwrap_or("-")
+                );
+                return;
+            }
+        }
+        let mut rt = self.runtime.take();
+        let result = match rt.as_mut() {
+            Some(rt) => self.safe_mode.release(&mut rt.store, &mut rt.item),
+            // Antrean kosong dan belum ada form: transisi saja.
+            None => self
+                .safe_mode
+                .release(&mut engine::MapStore::new(), &mut engine::ItemStore::default()),
+        };
+        self.runtime = rt;
+        match result {
+            Ok(report) => {
+                self.status = format!(
+                    "Safe Mode OFF — commit {} perubahan ke engine mock{} (belum router nyata).",
+                    report.applied,
+                    if report.failed.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {} gagal: {}", report.failed.len(), report.failed.join("; "))
+                    }
+                );
+            }
+            Err(e) => self.status = format!("Safe Mode gagal lepas: {e}"),
+        }
+    }
+
+    /// Sesi putus: Safe Mode rollback (antrean dibuang, store mock
+    /// tidak berubah) + auto-reconnect terjadwal tanpa relog manual.
+    fn session_dropped(&mut self) {
+        let discarded = self.safe_mode.on_disconnect();
+        self.session_engine.simulate_drop();
+        self.conn.dropped();
+        self.status = if discarded > 0 {
+            format!(
+                "Koneksi putus — Safe Mode ROLLBACK: {discarded} perubahan tertahan dibuang, store mock tidak berubah. Auto-reconnect terjadwal."
+            )
+        } else {
+            "Koneksi putus — auto-reconnect terjadwal, tanpa relog manual.".into()
+        };
+    }
+
+    /// Status seragam hasil submit CRUD lewat Safe Mode.
+    fn report_submit(
+        &mut self,
+        what: &str,
+        result: Result<safe_mode::SubmitOutcome, String>,
+    ) -> Option<safe_mode::SubmitOutcome> {
+        match result {
+            Ok(outcome) => {
+                self.status = match &outcome {
+                    safe_mode::SubmitOutcome::Applied { .. } => {
+                        format!("{what} diterapkan ke store mock.")
+                    }
+                    safe_mode::SubmitOutcome::Queued { position, .. } => format!(
+                        "{what} TERTAHAN antrean Safe Mode #{position} — belum diterapkan (lepas = commit, putus = rollback)."
+                    ),
+                };
+                Some(outcome)
+            }
+            Err(e) => {
+                self.status = e;
+                None
+            }
+        }
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -745,12 +862,10 @@ impl App {
             self.login_host = self.router_tabs[self.active_tab].host.clone();
         }
         if combo_matches(ctx, &km.safe_mode) {
-            self.safe_mode = !self.safe_mode;
-            self.status = format!("Safe Mode {} (mock — aktif nyata sesudah login CHR).", if self.safe_mode { "ON" } else { "OFF" });
+            self.toggle_safe_mode();
         }
         if combo_matches(ctx, &km.reconnect) {
-            self.conn.dropped();
-            self.status = "Reconnect manual: auto-reconnect terjadwal.".into();
+            self.session_dropped();
         }
         if combo_matches(ctx, &km.export_session) {
             save_session(&self.session);
@@ -770,8 +885,985 @@ impl App {
         }
     }
 
+    /// Connect engine sesi M2 ke mock server lokal (Batch 2 offline).
+    /// Tidak menghubungi router mana pun; login nyata menunggu
+    /// kredensial/target uji dari pemilik.
+    fn connect_mock(&mut self) {
+        if self.mock_server.is_none() {
+            match engine::MockServer::start("admin", "mock-lokal") {
+                Ok(server) => self.mock_server = Some(server),
+                Err(e) => {
+                    self.status = format!("Mock server lokal gagal mulai: {e}");
+                    return;
+                }
+            }
+        }
+        let addr = self.mock_server.as_ref().unwrap().addr.to_string();
+        match self.session_engine.connect(&addr, "admin", "mock-lokal") {
+            Ok(info) => {
+                self.conn.state = ConnState::ConnectedMock;
+                self.conn.backoff = Duration::from_secs(1);
+                self.status = format!(
+                    "Sesi M2 mock lokal terhubung ({addr}): {info}. Bukan router nyata."
+                );
+            }
+            Err(e) => self.status = format!("Sesi M2 mock gagal: {e}"),
+        }
+    }
+
+    fn name_values(&self, form: &Form) -> HashMap<String, String> {
+        interfaces::name_values_map_with_generic(&self.menus, form, &self.values)
+    }
+
+    /// Panel engine form: map/item/doit/query/action/setup/termopen
+    /// generik dari descriptor, data mock berlabel jujur.
+    fn engine_ui(&mut self, ui: &mut egui::Ui, menu: &Menu, form: &Form) {
+        let runtime_key = format!("{}>{}:{}", menu.group, menu.name, form.title);
+        if self.runtime_key != runtime_key || self.runtime.is_none() {
+            self.runtime = Some(FormRuntime::new(form));
+            self.runtime_key = runtime_key.clone();
+        }
+        // Ambil runtime keluar agar borrow UI bebas.
+        let mut rt = self.runtime.take().unwrap();
+        let caps = desc::DeviceCaps::default();
+        let name_values = self.name_values(form);
+        let conds = cond::collect_conds(&form.node, &name_values, &caps);
+        let makero_conds = cond::collect_makero_conds(&form.node);
+        // Batch 16: target alias (Passthrough Mangle) dari node form utuh.
+        let aliases = cond::collect_alias_targets(&form.node);
+        let mut cond_action: Option<cond::CondAction> = None;
+        let nodes: Vec<Jg> = form
+            .node
+            .get("c")
+            .and_then(|c| c.as_array())
+            .map(|a| a.to_vec())
+            .unwrap_or_default();
+
+        ui.label(
+            egui::RichText::new(format!(
+                "Engine form '{}' — data mock lokal (belum router nyata)",
+                form.ty
+            ))
+            .strong(),
+        );
+        if self.safe_mode.is_on() {
+            ui.label(
+                egui::RichText::new(format!(
+                    "⚠ SAFE MODE ON — {} perubahan tertahan: {}",
+                    self.safe_mode.queued_len(),
+                    self.safe_mode.queue_labels().join("  •  ")
+                ))
+                .strong()
+                .color(egui::Color32::from_rgb(185, 28, 28)),
+            );
+        }
+
+        // Tick streaming query/action berkala.
+        let streaming = rt.query.running
+            || matches!(rt.action.state, engine::ActionState::Running { .. });
+        if streaming && rt.last_tick.elapsed() >= Duration::from_millis(500) {
+            rt.query.tick();
+            rt.action.tick(&form.title);
+            rt.last_tick = Instant::now();
+        }
+        if streaming {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+
+        match form.ty.as_str() {
+            "map" => {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(form.can_add(), egui::Button::new("＋ Tambah"))
+                        .clicked()
+                    {
+                        let defaults = interfaces::defaults_map(&form.fields);
+                        rt.dialog = Some(engine::EditDialog::add(defaults));
+                    }
+                    let has_sel = rt.selected_row.is_some();
+                    if ui
+                        .add_enabled(has_sel && form.can_edit_rows(), egui::Button::new("Edit"))
+                        .clicked()
+                    {
+                        if let Some(row) =
+                            rt.store.rows.iter().find(|r| Some(r.id) == rt.selected_row).cloned()
+                        {
+                            rt.dialog = Some(engine::EditDialog::edit(&row));
+                        }
+                    }
+                    if ui
+                        .add_enabled(has_sel && form.can_remove(), egui::Button::new("Hapus"))
+                        .clicked()
+                    {
+                        if let Some(id) = rt.selected_row {
+                            let result = self.safe_mode.remove(
+                                id,
+                                &runtime_key,
+                                &mut rt.store,
+                                &mut rt.item,
+                            );
+                            if self.report_submit("Hapus baris", result).is_some()
+                                && !self.safe_mode.is_on()
+                            {
+                                rt.selected_row = None;
+                            }
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            has_sel && form.can_edit_rows(),
+                            egui::Button::new("Enable/Disable"),
+                        )
+                        .clicked()
+                    {
+                        if let Some(id) = rt.selected_row {
+                            let disabled = rt
+                                .store
+                                .rows
+                                .iter()
+                                .find(|r| r.id == id)
+                                .map(|r| r.disabled)
+                                .unwrap_or(false);
+                            let result = self.safe_mode.set_disabled(
+                                id,
+                                !disabled,
+                                &runtime_key,
+                                &mut rt.store,
+                                &mut rt.item,
+                            );
+                            self.report_submit("Enable/disable baris", result);
+                        }
+                    }
+                    if ui
+                        .add_enabled(has_sel && form.can_edit_rows(), egui::Button::new("↑ Move"))
+                        .clicked()
+                    {
+                        if let Some(id) = rt.selected_row {
+                            let result = self.safe_mode.move_up(
+                                id,
+                                &runtime_key,
+                                &mut rt.store,
+                                &mut rt.item,
+                            );
+                            self.report_submit("Move baris ke atas", result);
+                        }
+                    }
+                    if ui
+                        .add_enabled(has_sel && form.can_edit_rows(), egui::Button::new("↓ Move"))
+                        .clicked()
+                    {
+                        if let Some(id) = rt.selected_row {
+                            let result = self.safe_mode.move_down(
+                                id,
+                                &runtime_key,
+                                &mut rt.store,
+                                &mut rt.item,
+                            );
+                            self.report_submit("Move baris ke bawah", result);
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            rt.store.can_undo() || self.safe_mode.queued_len() > 0,
+                            egui::Button::new("Undo"),
+                        )
+                        .clicked()
+                    {
+                        match self.safe_mode.undo_map(&runtime_key, &mut rt.store, &mut rt.item)
+                        {
+                            Ok(Some(msg)) => self.status = msg,
+                            Ok(None) => {}
+                            Err(e) => self.status = e,
+                        }
+                    }
+                });
+                if form.nonaddable && form.removable {
+                    ui.weak("Form nonaddable+removable descriptor: baris tidak bisa ditambah, tapi bisa dihapus (mock).");
+                } else if form.nonaddable {
+                    ui.weak("Form nonaddable descriptor: baris fisik tidak bisa ditambah/dihapus (mock).");
+                }
+                if form.read_only {
+                    ui.weak("Form read-only descriptor: baris hanya ditampilkan (mock).");
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Comment baris terpilih:");
+                    ui.text_edit_singleline(&mut self.comment_draft);
+                    if ui
+                        .add_enabled(form.can_edit_rows(), egui::Button::new("Simpan comment"))
+                        .clicked()
+                    {
+                        if let Some(id) = rt.selected_row {
+                            let result = self.safe_mode.set_comment(
+                                id,
+                                self.comment_draft.clone(),
+                                &runtime_key,
+                                &mut rt.store,
+                                &mut rt.item,
+                            );
+                            self.report_submit("Comment baris", result);
+                        }
+                    }
+                });
+                let cols: Vec<&Field> = form.fields.iter().take(5).collect();
+                egui::ScrollArea::vertical()
+                    .id_salt("map-rows")
+                    .max_height(170.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("map-grid").striped(true).show(ui, |ui| {
+                            ui.strong("#");
+                            for f in &cols {
+                                ui.strong(&f.name);
+                            }
+                            ui.strong("Comment");
+                            ui.end_row();
+                            for row in rt.store.rows.clone() {
+                                let label = if row.disabled {
+                                    format!("{} (disabled)", row.id)
+                                } else {
+                                    row.id.to_string()
+                                };
+                                if ui
+                                    .selectable_label(rt.selected_row == Some(row.id), label)
+                                    .clicked()
+                                {
+                                    rt.selected_row = Some(row.id);
+                                    self.comment_draft = row.comment.clone();
+                                }
+                                for f in &cols {
+                                    let v = row.values.get(&f.id).cloned().unwrap_or_default();
+                                    ui.label(field::display(&f.spec, &v));
+                                }
+                                ui.label(&row.comment);
+                                ui.end_row();
+                            }
+                        });
+                    });
+                if let Some(last) = rt.store.audit.last() {
+                    ui.weak(format!("Audit mock: {last}"));
+                }
+            }
+            "item" => {
+                let mut rctx = cond::RenderCtx {
+                    values: &mut self.values,
+                    states: &mut self.field_states,
+                    caps: &caps,
+                    key_prefix: format!("{}:", form.title),
+                    name_values: name_values.clone(),
+                    read_only: false,
+                    makero_conds: makero_conds.clone(),
+                    aliases: aliases.clone(),
+                    action: &mut cond_action,
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("item-form")
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        cond::render_tabbed(
+                            ui,
+                            &mut rctx,
+                            &mut self.cond_state,
+                            &nodes,
+                            &conds,
+                            &runtime_key,
+                        );
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Apply (mock)").clicked() {
+                        let mut snapshot: BTreeMap<String, String> = BTreeMap::new();
+                        for f in &form.fields {
+                            let key = format!("{}:{}", form.title, f.id);
+                            snapshot.entry(f.id.clone()).or_insert_with(|| {
+                                self.values
+                                    .get(&key)
+                                    .cloned()
+                                    .unwrap_or_else(|| f.spec.default_canonical())
+                            });
+                        }
+                        let result = self.safe_mode.item_apply(
+                            snapshot,
+                            &runtime_key,
+                            &mut rt.store,
+                            &mut rt.item,
+                        );
+                        self.report_submit("Item", result);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        for (id, value) in rt.item.committed.clone() {
+                            self.values
+                                .insert(format!("{}:{}", form.title, id), value);
+                        }
+                        self.field_states.clear();
+                        self.status = "Perubahan item dibatalkan (kembali ke nilai tersimpan mock).".into();
+                    }
+                    if ui.button("Undo").clicked() {
+                        match self
+                            .safe_mode
+                            .undo_item(&runtime_key, &mut rt.store, &mut rt.item)
+                        {
+                            Ok(Some(msg)) => {
+                                self.status = msg;
+                                if !self.safe_mode.is_on() {
+                                    for (id, value) in rt.item.committed.clone() {
+                                        self.values
+                                            .insert(format!("{}:{}", form.title, id), value);
+                                    }
+                                    self.field_states.clear();
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => self.status = e,
+                        }
+                    }
+                });
+            }
+            "doit" => {
+                let mut rctx = cond::RenderCtx {
+                    values: &mut self.values,
+                    states: &mut self.field_states,
+                    caps: &caps,
+                    key_prefix: format!("{}:", form.title),
+                    name_values: name_values.clone(),
+                    read_only: false,
+                    makero_conds: makero_conds.clone(),
+                    aliases: aliases.clone(),
+                    action: &mut cond_action,
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("doit-form")
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        cond::render_tabbed(
+                            ui,
+                            &mut rctx,
+                            &mut self.cond_state,
+                            &nodes,
+                            &conds,
+                            &runtime_key,
+                        );
+                    });
+                if ui.button(format!("Jalankan {} (mock)", form.title)).clicked() {
+                    rt.doit.request();
+                }
+                for line in &rt.doit.log {
+                    ui.weak(line);
+                }
+                if rt.doit.state == engine::DoitState::AwaitingConfirm {
+                    let mut open = true;
+                    egui::Window::new("Konfirmasi aksi")
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui| {
+                            let confirm = form
+                                .node
+                                .get("confirm")
+                                .and_then(|c| c.as_str())
+                                .unwrap_or("Jalankan aksi ini? (mock, belum ke router nyata)");
+                            ui.label(confirm);
+                            ui.horizontal(|ui| {
+                                if ui.button("Ya, jalankan").clicked() {
+                                    rt.doit.confirm(&form.title);
+                                }
+                                if ui.button("Batal").clicked() {
+                                    rt.doit.cancel();
+                                }
+                            });
+                        });
+                    if !open {
+                        rt.doit.cancel();
+                    }
+                }
+            }
+            "query" => {
+                let request_nodes: Vec<Jg> = form
+                    .node
+                    .get("request")
+                    .and_then(|c| c.as_array())
+                    .map(|a| a.to_vec())
+                    .unwrap_or_else(|| nodes.clone());
+                let mut rctx = cond::RenderCtx {
+                    values: &mut self.values,
+                    states: &mut self.field_states,
+                    caps: &caps,
+                    key_prefix: format!("{}:", form.title),
+                    name_values: name_values.clone(),
+                    read_only: false,
+                    makero_conds: makero_conds.clone(),
+                    aliases: aliases.clone(),
+                    action: &mut cond_action,
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("query-req")
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        cond::render_children(
+                            ui,
+                            &mut rctx,
+                            &mut self.cond_state,
+                            &request_nodes,
+                            &conds,
+                            &runtime_key,
+                        );
+                    });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!rt.query.running, egui::Button::new("▶ Start stream (mock)"))
+                        .clicked()
+                    {
+                        rt.query.start();
+                        rt.last_tick = Instant::now();
+                    }
+                    if ui
+                        .add_enabled(rt.query.running, egui::Button::new("■ Stop"))
+                        .clicked()
+                    {
+                        rt.query.stop();
+                    }
+                    ui.label(format!(
+                        "{} baris stream mock{}",
+                        rt.query.rows.len(),
+                        if rt.query.running { " — berjalan" } else { " — berhenti" }
+                    ));
+                });
+                egui::ScrollArea::both()
+                    .id_salt("query-rows")
+                    .max_height(170.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("query-grid").striped(true).show(ui, |ui| {
+                            for col in &rt.query.columns {
+                                ui.strong(col);
+                            }
+                            ui.end_row();
+                            for row in rt.query.rows.iter().rev().take(30) {
+                                for cell in row {
+                                    ui.label(cell);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
+            }
+            "action" => {
+                let mut rctx = cond::RenderCtx {
+                    values: &mut self.values,
+                    states: &mut self.field_states,
+                    caps: &caps,
+                    key_prefix: format!("{}:", form.title),
+                    name_values: name_values.clone(),
+                    read_only: false,
+                    makero_conds: makero_conds.clone(),
+                    aliases: aliases.clone(),
+                    action: &mut cond_action,
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("action-form")
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        cond::render_tabbed(
+                            ui,
+                            &mut rctx,
+                            &mut self.cond_state,
+                            &nodes,
+                            &conds,
+                            &runtime_key,
+                        );
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("▶ Start (mock)").clicked() {
+                        rt.action.start();
+                        rt.last_tick = Instant::now();
+                    }
+                    if ui.button("■ Cancel").clicked() {
+                        rt.action.cancel();
+                    }
+                    if let engine::ActionState::Running { progress } = rt.action.state {
+                        ui.add(egui::ProgressBar::new(progress as f32 / 100.0).show_percentage());
+                    }
+                });
+                for line in &rt.action.log {
+                    ui.weak(line);
+                }
+            }
+            "setup" => {
+                let steps = cond::split_tabs(&nodes);
+                ui.label(format!(
+                    "Langkah {}/{}: {}",
+                    rt.wizard.current + 1,
+                    rt.wizard.steps.len(),
+                    rt.wizard
+                        .steps
+                        .get(rt.wizard.current)
+                        .cloned()
+                        .unwrap_or_default()
+                ));
+                ui.add(
+                    egui::ProgressBar::new(
+                        (rt.wizard.current + 1) as f32 / rt.wizard.steps.len().max(1) as f32,
+                    )
+                    .show_percentage(),
+                );
+                let step_nodes = steps
+                    .get(rt.wizard.current)
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_default();
+                let mut rctx = cond::RenderCtx {
+                    values: &mut self.values,
+                    states: &mut self.field_states,
+                    caps: &caps,
+                    key_prefix: format!("{}:", form.title),
+                    name_values: name_values.clone(),
+                    read_only: false,
+                    makero_conds: makero_conds.clone(),
+                    aliases: aliases.clone(),
+                    action: &mut cond_action,
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("setup-step")
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        cond::render_children(
+                            ui,
+                            &mut rctx,
+                            &mut self.cond_state,
+                            &step_nodes,
+                            &conds,
+                            &runtime_key,
+                        );
+                    });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(rt.wizard.current > 0, egui::Button::new("← Back"))
+                        .clicked()
+                    {
+                        rt.wizard.back();
+                    }
+                    let next_label = if rt.wizard.is_last() { "Finish (mock)" } else { "Next →" };
+                    if ui.button(next_label).clicked() {
+                        // Validasi field langkah ini sebelum maju.
+                        let mut step_fields = Vec::new();
+                        let mut warnings = Vec::new();
+                        for node in &step_nodes {
+                            collect_fields(node, &mut step_fields, &mut warnings);
+                        }
+                        let invalid: Vec<String> = step_fields
+                            .iter()
+                            .filter_map(|f| {
+                                let key = format!("{}:{}", form.title, f.id);
+                                let value = self
+                                    .values
+                                    .get(&key)
+                                    .cloned()
+                                    .unwrap_or_else(|| f.spec.default_canonical());
+                                field::validate(&f.spec, &value)
+                                    .err()
+                                    .map(|e| format!("{}: {e}", f.name))
+                            })
+                            .collect();
+                        if invalid.is_empty() {
+                            rt.wizard.next();
+                            if rt.wizard.finished {
+                                self.status =
+                                    "Wizard setup selesai (mock — belum diterapkan ke router)."
+                                        .into();
+                            }
+                        } else {
+                            self.status = format!("Langkah belum valid: {}", invalid.join("; "));
+                        }
+                    }
+                    if ui.button("Cancel wizard").clicked() {
+                        rt.wizard.cancel();
+                    }
+                });
+                for line in &rt.wizard.log {
+                    ui.weak(line);
+                }
+            }
+            "alias" | "termopen" => {
+                ui.horizontal(|ui| {
+                    if ui.button("Buka terminal (mock)").clicked() {
+                        rt.terminal.open();
+                    }
+                    if ui.button("Tutup terminal").clicked() {
+                        rt.terminal.close();
+                    }
+                    ui.weak(if rt.terminal.open { "terbuka" } else { "tertutup" });
+                });
+                if rt.terminal.open {
+                    egui::ScrollArea::vertical()
+                        .id_salt("termopen-lines")
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            for line in &rt.terminal.lines {
+                                ui.monospace(line);
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        let resp = ui.text_edit_singleline(&mut self.terminal_input);
+                        if (resp.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            || ui.button("Kirim").clicked()
+                        {
+                            let cmd = self.terminal_input.clone();
+                            rt.terminal.input(&cmd);
+                            self.terminal_input.clear();
+                        }
+                    });
+                }
+            }
+            _ => {
+                let mut rctx = cond::RenderCtx {
+                    values: &mut self.values,
+                    states: &mut self.field_states,
+                    caps: &caps,
+                    key_prefix: format!("{}:", form.title),
+                    name_values: name_values.clone(),
+                    read_only: false,
+                    makero_conds: makero_conds.clone(),
+                    aliases: aliases.clone(),
+                    action: &mut cond_action,
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("generic-form")
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        cond::render_tabbed(
+                            ui,
+                            &mut rctx,
+                            &mut self.cond_state,
+                            &nodes,
+                            &conds,
+                            &runtime_key,
+                        );
+                    });
+            }
+        }
+
+        // Dialog edit map (apply/cancel).
+        if let Some(mut dialog) = rt.dialog.take() {
+            let mut open = true;
+            let mut apply = false;
+            let mut cancel = false;
+            egui::Window::new(match dialog.mode {
+                engine::DialogMode::Add => "Tambah baris (mock)".to_string(),
+                engine::DialogMode::Edit(id) => format!("Edit baris #{id} (mock)"),
+            })
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for f in form.fields.iter().filter(|f| !f.nonpublic) {
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(180.0, 20.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(egui::Label::new(&f.name).truncate());
+                                },
+                            );
+                            let canon = dialog
+                                .draft
+                                .entry(f.id.clone())
+                                .or_insert_with(|| f.spec.default_canonical());
+                            let state = self
+                                .field_states
+                                .entry(format!("dialog:{}", f.id))
+                                .or_default();
+                            field::field_widget(
+                                ui,
+                                &format!("dialog:{}", f.id),
+                                &f.spec,
+                                canon,
+                                state,
+                                f.read_only,
+                                280.0,
+                            );
+                        });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Comment");
+                    ui.text_edit_singleline(&mut dialog.comment);
+                    ui.checkbox(&mut dialog.disabled, "Disabled");
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Apply (mock)").clicked() {
+                        apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if dialog.dirty() {
+                        ui.weak("ada perubahan belum diterapkan");
+                    }
+                });
+            });
+            if apply {
+                let result =
+                    self.safe_mode
+                        .dialog_apply(dialog, &runtime_key, &mut rt.store, &mut rt.item);
+                if let Some(outcome) = self.report_submit("Baris dialog", result) {
+                    // Baris tertahan belum ada di grid; seleksi hanya
+                    // untuk id asli hasil terapkan langsung.
+                    if let safe_mode::SubmitOutcome::Applied { id: Some(id) } = outcome {
+                        rt.selected_row = Some(id);
+                    }
+                }
+            } else if cancel || !open {
+                self.status = "Dialog dibatalkan — store mock tidak berubah.".into();
+            } else {
+                rt.dialog = Some(dialog);
+            }
+        }
+
+        match cond_action {
+            Some(cond::CondAction::OpenMenu { group, name, tab }) => {
+                if let Some(i) = self
+                    .menus
+                    .iter()
+                    .position(|m| m.name == name && (group.is_empty() || m.group == group))
+                {
+                    self.selected_menu = i;
+                    self.selected_form = self.menus[i]
+                        .forms
+                        .iter()
+                        .position(|f| f.title == tab)
+                        .unwrap_or(0);
+                    self.status = format!("Dibuka dari toolbar/contextmenu: {group} > {name} / {tab}");
+                } else {
+                    self.status =
+                        format!("Menu tujuan '{group} > {name}' tidak ada di descriptor saat ini.");
+                }
+            }
+            Some(cond::CondAction::Doit(label)) => {
+                self.status = format!("Aksi '{label}' (mock — belum ke router nyata).");
+            }
+            Some(cond::CondAction::Status(msg)) => self.status = msg,
+            None => {}
+        }
+
+        self.runtime = Some(rt);
+    }
+
+    /// Jendela Neighbors (Batch 3): daftar discovery MNDP dedup,
+    /// connect IP (engine mock) / MAC (state machine mock/offline,
+    /// L2 nyata belum terbukti tanpa perangkat), simpan alamat.
+    fn neighbor_ui(&mut self, ctx: &egui::Context) {
+        // Datagram discovery nyata yang sudah masuk diproses di sini.
+        if let Some(discovery) = &self.discovery {
+            let (processed, error) = discovery.poll(&mut self.neighbors);
+            if processed > 0 {
+                self.status = format!(
+                    "Discovery MNDP: {processed} datagram masuk, {} perangkat di daftar.",
+                    self.neighbors.devices.len()
+                );
+            }
+            if let Some(error) = error {
+                self.status = error;
+                self.discovery = None;
+            }
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        // MAC connect mock maju tahap berkala sampai selesai/gagal.
+        if self.mac_connect.is_busy() {
+            let due = self
+                .mac_last_tick
+                .map(|t| t.elapsed() >= Duration::from_millis(700))
+                .unwrap_or(true);
+            if due {
+                self.mac_connect.tick(true);
+                self.mac_last_tick = Some(Instant::now());
+                self.status = self.mac_connect.status_text();
+            }
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        if !self.show_neighbors {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Neighbors — discovery MNDP")
+            .open(&mut open)
+            .default_width(760.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    "Perangkat yang mengumumkan diri via MNDP (UDP 5678). \
+                     Perangkat yang sama tampil sekali (dedup MAC/identitas/IP).",
+                );
+                ui.weak(
+                    "Connect IP memakai engine mock lokal; MAC connect masih \
+                     state machine mock/offline — L2 nyata belum terbukti tanpa perangkat.",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Muat contoh sintetis (offline)").clicked() {
+                        for fixture in neighbor::synthetic_fixtures() {
+                            let _ = self.neighbors.ingest_bytes(&fixture, None);
+                        }
+                        self.status =
+                            "Contoh sintetis dimuat: 4 datagram, 3 perangkat sesudah dedup."
+                                .into();
+                    }
+                    if self.discovery.is_none() {
+                        if ui.button("Dengar MNDP (UDP 5678, segmen lokal)").clicked() {
+                            match neighbor::Discovery::start() {
+                                Ok(discovery) => {
+                                    self.discovery = Some(discovery);
+                                    self.status =
+                                        "Mendengar MNDP di UDP 5678 + request discovery terkirim."
+                                            .into();
+                                }
+                                Err(e) => self.status = e,
+                            }
+                        }
+                    } else if ui.button("Berhenti dengar").clicked() {
+                        self.discovery = None;
+                        self.status = "Discovery MNDP dihentikan.".into();
+                    }
+                    if ui.button("Kosongkan daftar").clicked() {
+                        self.neighbors = neighbor::Registry::new();
+                        self.neighbor_selected = None;
+                    }
+                    ui.label("Saring:");
+                    ui.text_edit_singleline(&mut self.neighbor_filter);
+                });
+                ui.separator();
+                let filter = self.neighbor_filter.to_lowercase();
+                let rows: Vec<neighbor::Neighbor> = self
+                    .neighbors
+                    .sorted()
+                    .into_iter()
+                    .filter(|n| {
+                        filter.is_empty()
+                            || format!(
+                                "{} {} {} {}",
+                                n.identity,
+                                n.mac.as_ref().map(neighbor::format_mac).unwrap_or_default(),
+                                n.ipv4.map(|ip| ip.to_string()).unwrap_or_default(),
+                                n.board
+                            )
+                            .to_lowercase()
+                            .contains(&filter)
+                    })
+                    .cloned()
+                    .collect();
+                if rows.is_empty() {
+                    ui.label("Belum ada perangkat. Muat contoh sintetis atau dengar MNDP.");
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("neighbor-rows")
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("neighbor-grid").striped(true).show(ui, |ui| {
+                            for head in ["Identity", "MAC", "IP", "Versi", "Board", "Terlihat"] {
+                                ui.strong(head);
+                            }
+                            ui.end_row();
+                            for n in &rows {
+                                let key = n.key();
+                                if ui
+                                    .selectable_label(
+                                        self.neighbor_selected.as_deref() == Some(&key),
+                                        n.display_name(),
+                                    )
+                                    .clicked()
+                                {
+                                    self.neighbor_selected = Some(key);
+                                }
+                                ui.monospace(
+                                    n.mac.as_ref().map(neighbor::format_mac).unwrap_or_default(),
+                                );
+                                ui.label(
+                                    n.ipv4
+                                        .map(|ip| ip.to_string())
+                                        .or_else(|| n.ipv6.map(|ip| ip.to_string()))
+                                        .unwrap_or_else(|| "(tanpa IP)".into()),
+                                );
+                                ui.label(&n.version);
+                                ui.label(&n.board);
+                                ui.label(format!("{}x", n.seen_count));
+                                ui.end_row();
+                            }
+                        });
+                    });
+                ui.separator();
+                let selected = self
+                    .neighbor_selected
+                    .clone()
+                    .and_then(|key| self.neighbors.find(&key).cloned());
+                if let Some(n) = selected {
+                    ui.label(format!(
+                        "Terpilih: {} · {} · interface {} · uptime {}",
+                        n.display_name(),
+                        if n.platform.is_empty() { "-" } else { &n.platform },
+                        if n.interface_name.is_empty() { "-" } else { &n.interface_name },
+                        n.uptime_secs
+                            .map(|s| format!("{s} detik"))
+                            .unwrap_or_else(|| "-".into()),
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(n.ipv4.is_some(), egui::Button::new("Connect IP (mock engine)"))
+                            .clicked()
+                        {
+                            self.login_host = n.ipv4.unwrap().to_string();
+                            self.session.last_host = self.login_host.clone();
+                            save_session(&self.session);
+                            self.connect_mock();
+                        }
+                        if ui
+                            .add_enabled(n.mac.is_some(), egui::Button::new("Connect MAC (mock/offline)"))
+                            .clicked()
+                        {
+                            let mac = neighbor::format_mac(&n.mac.unwrap());
+                            match self.mac_connect.begin(&mac) {
+                                Ok(()) => {
+                                    self.mac_last_tick = Some(Instant::now());
+                                    self.status = self.mac_connect.status_text();
+                                }
+                                Err(e) => self.status = e,
+                            }
+                        }
+                        if ui.button("Simpan alamat").clicked() {
+                            let saved = neighbor::saved_address(&n);
+                            if saved.host.is_empty() {
+                                self.status =
+                                    "Neighbor tanpa IP/MAC tidak bisa disimpan.".into();
+                            } else if self.entries.iter().any(|e| e.host == saved.host) {
+                                self.status =
+                                    format!("Alamat {} sudah ada di address book.", saved.host);
+                            } else {
+                                self.entries.push(Entry {
+                                    name: saved.name.clone(),
+                                    host: saved.host.clone(),
+                                    port: 8291,
+                                    user: "admin".into(),
+                                    note: saved.note.clone(),
+                                    password_enc: None,
+                                });
+                                self.save_entries();
+                                self.status = format!(
+                                    "Alamat tersimpan: {} ({}) tanpa kredensial.",
+                                    saved.name, saved.host
+                                );
+                            }
+                        }
+                    });
+                } else {
+                    ui.weak("Klik satu baris perangkat untuk connect / simpan alamat.");
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(self.mac_connect.status_text());
+                    if self.mac_connect.is_busy() && ui.button("Batalkan").clicked() {
+                        self.mac_connect.cancel();
+                        self.status = self.mac_connect.status_text();
+                    }
+                });
+                for line in self.mac_connect.log.iter().rev().take(4) {
+                    ui.weak(line);
+                }
+            });
+        self.show_neighbors = open;
+    }
+
     fn main_ui(&mut self, ctx: &egui::Context) {
         self.handle_shortcuts(ctx);
+        self.neighbor_ui(ctx);
         if self.show_shortcuts {
             let mut open = true;
             egui::Window::new("Pengaturan Shortcut").open(&mut open).show(ctx, |ui| {
@@ -796,7 +1888,17 @@ impl App {
         if self.conn.tick() {
             self.conn.state = ConnState::ConnectedMock;
             self.conn.backoff = Duration::from_secs(1);
-            self.status = "Tersambung ulang otomatis (mock).".into();
+            if !self.session_engine.addr.is_empty() && !self.session_engine.is_connected() {
+                match self.session_engine.reconnect("mock-lokal") {
+                    Ok(info) => {
+                        self.status =
+                            format!("Tersambung ulang otomatis ke mock lokal: {info}");
+                    }
+                    Err(e) => self.status = format!("Auto-reconnect mock gagal: {e}"),
+                }
+            } else {
+                self.status = "Tersambung ulang otomatis (mock).".into();
+            }
         }
         if self.palette_open {
             let mut open = true;
@@ -817,8 +1919,8 @@ impl App {
                             if q.is_empty() || label.to_lowercase().contains(&q) {
                                 if ui.selectable_label(false, label).clicked() {
                                     match act {
-                                        1 => self.safe_mode = !self.safe_mode,
-                                        2 => self.conn.dropped(),
+                                        1 => self.toggle_safe_mode(),
+                                        2 => self.session_dropped(),
                                         3 => self.show_graph = true,
                                         _ => self.show_shortcuts = true,
                                     }
@@ -857,6 +1959,9 @@ impl App {
                 if ui.button(if self.show_graph { "Sembunyikan Grafik" } else { "Grafik" }).clicked() {
                     self.show_graph = !self.show_graph;
                 }
+                if ui.button("Neighbors").clicked() {
+                    self.show_neighbors = !self.show_neighbors;
+                }
                 if let Some(i) = switch {
                     self.active_tab = i;
                     self.login_host = self.router_tabs[i].host.clone();
@@ -875,7 +1980,43 @@ impl App {
                 ui.label(format!("Status: {:?}", self.conn.state));
                 ui.label(&self.descriptor_src);
                 if ui.button("Shortcut (Ctrl+,)").clicked() { self.show_shortcuts = true; }
-                ui.label(if self.safe_mode { "Safe Mode ON" } else { "Safe Mode OFF" });
+                // Indikator Safe Mode mencolok + tombol toggle.
+                let fill = match self.safe_mode.state() {
+                    safe_mode::SafeModeState::Off => egui::Color32::from_rgb(75, 85, 99),
+                    safe_mode::SafeModeState::On => egui::Color32::from_rgb(185, 28, 28),
+                    safe_mode::SafeModeState::PendingCommit { .. } => {
+                        egui::Color32::from_rgb(194, 65, 12)
+                    }
+                    safe_mode::SafeModeState::RolledBack { .. } => {
+                        egui::Color32::from_rgb(109, 40, 217)
+                    }
+                };
+                let badge = if self.safe_mode.is_on() {
+                    format!(
+                        "⚠ {} — {} tertahan",
+                        self.safe_mode.state().label().to_uppercase(),
+                        self.safe_mode.queued_len()
+                    )
+                } else if matches!(self.safe_mode.state(), safe_mode::SafeModeState::Off) {
+                    self.safe_mode.state().label()
+                } else {
+                    format!("⚠ {}", self.safe_mode.state().label().to_uppercase())
+                };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new(badge).strong().color(egui::Color32::WHITE),
+                        )
+                        .fill(fill),
+                    )
+                    .on_hover_text(format!(
+                        "Toggle Safe Mode ({}) — ON menahan CRUD, lepas = commit, putus sesi = rollback (mock/offline)",
+                        self.keymap.safe_mode
+                    ))
+                    .clicked()
+                {
+                    self.toggle_safe_mode();
+                }
                 if ui.button(if self.dark_mode { "☀ Terang" } else { "☾ Gelap" }).clicked() {
                     self.toggle_theme();
                 }
@@ -886,6 +2027,80 @@ impl App {
             ui.label(&self.status);
         });
 
+        // Banner Safe Mode selebar jendela selama ON/commit/rollback.
+        if !matches!(self.safe_mode.state(), safe_mode::SafeModeState::Off) {
+            egui::TopBottomPanel::top("safe-mode-banner").show(ctx, |ui| {
+                let fill = match self.safe_mode.state() {
+                    safe_mode::SafeModeState::On => egui::Color32::from_rgb(185, 28, 28),
+                    safe_mode::SafeModeState::PendingCommit { .. } => {
+                        egui::Color32::from_rgb(194, 65, 12)
+                    }
+                    _ => egui::Color32::from_rgb(109, 40, 217),
+                };
+                egui::Frame::none()
+                    .fill(fill)
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let text = match self.safe_mode.state() {
+                                safe_mode::SafeModeState::On => format!(
+                                    "⚠ SAFE MODE ON (mock/offline) — {} perubahan CRUD tertahan di antrean, BELUM diterapkan. Lepas = commit ke engine mock, putus sesi = rollback.",
+                                    self.safe_mode.queued_len()
+                                ),
+                                safe_mode::SafeModeState::PendingCommit { queued } => {
+                                    format!("⚠ SAFE MODE COMMIT — menerapkan {queued} perubahan ke engine mock…")
+                                }
+                                safe_mode::SafeModeState::RolledBack { discarded } => format!(
+                                    "⚠ SAFE MODE ROLLBACK — sesi putus, {discarded} perubahan tertahan dibuang; store mock tidak berubah."
+                                ),
+                                safe_mode::SafeModeState::Off => String::new(),
+                            };
+                            ui.label(
+                                egui::RichText::new(text)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            );
+                            if self.safe_mode.is_on()
+                                && ui
+                                    .button(format!(
+                                        "Lepas Safe Mode (commit {})",
+                                        self.safe_mode.queued_len()
+                                    ))
+                                    .clicked()
+                            {
+                                self.toggle_safe_mode();
+                            }
+                            if matches!(
+                                self.safe_mode.state(),
+                                safe_mode::SafeModeState::RolledBack { .. }
+                            ) && ui.button("Tutup pemberitahuan").clicked()
+                            {
+                                self.safe_mode.acknowledge_rollback();
+                            }
+                        });
+                        let labels = self.safe_mode.queue_labels();
+                        if !labels.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Antrean{}: {}",
+                                    self.safe_mode
+                                        .scope()
+                                        .map(|s| format!(" ({s})"))
+                                        .unwrap_or_default(),
+                                    labels
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, l)| format!("{}. {l}", i + 1))
+                                        .collect::<Vec<_>>()
+                                        .join("  •  ")
+                                ))
+                                .color(egui::Color32::WHITE),
+                            );
+                        }
+                    });
+            });
+        }
+
         egui::SidePanel::left("menus").default_width(205.0).show(ctx, |ui| {
             ui.label(egui::RichText::new("Menu").strong().size(13.0));
             let search_resp = ui.text_edit_singleline(&mut self.search);
@@ -894,6 +2109,11 @@ impl App {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let mut last_group = String::new();
                 for (i, menu) in self.menus.iter().enumerate() {
+                    // Menu nonpublic (Port Mapping/LTE eSIM): dibuka
+                    // contextmenu/owner, bukan pohon utama.
+                    if !menu.tree_visible(i == self.selected_menu) {
+                        continue;
+                    }
                     if !search.is_empty()
                         && !format!("{} {}", menu.group, menu.name).to_lowercase().contains(&search)
                     {
@@ -926,19 +2146,15 @@ impl App {
             ui.text_edit_singleline(&mut self.login_user);
             ui.label("Password");
             ui.add(egui::TextEdit::singleline(&mut self.login_password).password(true));
-            if ui.button("Connect (mock — CHR belum tersedia)").clicked() {
-                self.conn.state = ConnState::ConnectedMock;
+            if ui.button("Connect mock lokal (engine M2, bukan router)").clicked() {
                 self.session.last_host = self.login_host.clone();
                 save_session(&self.session);
-                self.status = format!(
-                    "Mock terhubung ke {} sebagai {}. Login M2 nyata BELUM terbukti (menunggu CHR).",
-                    self.login_host, self.login_user
-                );
+                self.connect_mock();
                 self.login_password.clear();
             }
-            if ui.button("Simulasikan putus (uji auto-reconnect)").clicked() {
-                self.conn.dropped();
-                self.status = "Koneksi putus — auto-reconnect terjadwal, tanpa relog manual.".into();
+            ui.weak("Login router nyata menunggu kredensial/target uji; host di atas belum dihubungi.");
+            if ui.button("Simulasikan putus (uji auto-reconnect + rollback Safe Mode)").clicked() {
+                self.session_dropped();
             }
             ui.separator();
             ui.heading("Address Book");
@@ -1030,10 +2246,17 @@ impl App {
             ui.heading(format!("{} > {}", menu.group, menu.name));
             ui.horizontal(|ui| {
                 for (i, form) in menu.forms.iter().enumerate() {
-                    if ui
-                        .selectable_label(i == self.selected_form, format!("{} [{}]", form.title, form.ty))
-                        .clicked()
-                    {
+                    // Form hide:1 = sub-form contextmenu, bukan tab
+                    // utama; tampil hanya bila sedang terpilih.
+                    if !form.tab_visible(i == self.selected_form) {
+                        continue;
+                    }
+                    let label = if form.hidden {
+                        format!("{} [{}] (sub-form)", form.title, form.ty)
+                    } else {
+                        format!("{} [{}]", form.title, form.ty)
+                    };
+                    if ui.selectable_label(i == self.selected_form, label).clicked() {
                         self.selected_form = i;
                     }
                 }
@@ -1049,6 +2272,11 @@ impl App {
                 form.ty,
                 form.fields.len()
             ));
+            let form_clone = form.clone();
+            let menu_clone = menu.clone();
+            self.engine_ui(ui, &menu_clone, &form_clone);
+            ui.separator();
+            ui.label(egui::RichText::new("Semua field descriptor").strong());
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.freeze_first_col, "Freeze kolom pertama");
                 ui.label("Geser tabel: dua jari trackpad / Shift+scroll / drag scrollbar. Seret batas header untuk lebar kolom (tersimpan per menu).");
@@ -1108,56 +2336,62 @@ impl App {
             }
             ui.horizontal_top(|ui| {
                 if self.freeze_first_col {
-                    egui::ScrollArea::vertical().id_salt("frozen-col")
-                        .scroll_offset(egui::vec2(0.0, self.table_scroll.y))
-                        .show(ui, |ui| {
-                            ui.set_min_width(widths[0]);
-                            ui.set_max_width(widths[0]);
-                            for f in &form.fields {
-                                ui.add_sized([widths[0], 22.0], egui::Label::new(&f.name).truncate());
-                            }
-                        });
+                    // Kolom beku: layout vertikal eksplisit selebar widths[0],
+                    // scroll Y mengikuti tabel utama (mousepad/trackpad tetap).
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(widths[0], ui.available_height()),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            egui::ScrollArea::vertical().id_salt("frozen-col")
+                                .scroll_offset(egui::vec2(0.0, self.table_scroll.y))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(widths[0]);
+                                    ui.set_max_width(widths[0]);
+                                    for f in &form.fields {
+                                        let rh = if f.spec.ty == "multilinestring" { 54.0 } else { 22.0 };
+                                        ui.allocate_ui_with_layout(egui::vec2(widths[0], rh),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| { ui.add(egui::Label::new(&f.name).truncate()); });
+                                    }
+                                });
+                        },
+                    );
                 }
-                let out = egui::ScrollArea::both().id_salt("field-table")
+                let table_size = egui::vec2(ui.available_width(), ui.available_height());
+                let out = ui.allocate_ui_with_layout(table_size,
+                    egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                    egui::ScrollArea::both().id_salt("field-table")
                     .scroll_offset(self.table_scroll)
                     .show(ui, |ui| {
                         for f in &form.fields {
+                            let rh = if f.spec.ty == "multilinestring" { 54.0 } else { 22.0 };
                             ui.horizontal(|ui| {
                                 if !self.freeze_first_col {
-                                    ui.add_sized([widths[0], 22.0], egui::Label::new(&f.name).truncate());
+                                    ui.add_sized([widths[0], rh], egui::Label::new(&f.name).truncate());
                                 }
-                                ui.add_sized([widths[1], 22.0], egui::Label::new(&f.ty).truncate());
-                                ui.add_sized([widths[2], 22.0], egui::Label::new(&f.id).truncate());
+                                ui.add_sized([widths[1], rh], egui::Label::new(&f.ty).truncate());
+                                ui.add_sized([widths[2], rh], egui::Label::new(&f.id).truncate());
                                 let key = format!("{}:{}", form.title, f.id);
-                                ui.allocate_ui_with_layout(egui::vec2(widths[3], 22.0),
+                                ui.allocate_ui_with_layout(egui::vec2(widths[3], rh),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
-                                        if f.ty == "bool" {
-                                            let v = self.checks.entry(key.clone()).or_insert(false);
-                                            ui.add_enabled(!f.read_only, egui::Checkbox::new(v, ""));
-                                        } else if !f.options.is_empty() {
-                                            let v = self.values.entry(key.clone()).or_insert_with(|| f.options[0].clone());
-                                            egui::ComboBox::from_id_salt(&f.id)
-                                                .selected_text(v.clone())
-                                                .show_ui(ui, |ui| {
-                                                    for opt in &f.options {
-                                                        ui.selectable_value(v, opt.clone(), opt);
-                                                    }
-                                                });
-                                        } else {
-                                            let v = self.values.entry(key.clone()).or_default();
-                                            ui.add_enabled(!f.read_only, egui::TextEdit::singleline(v).desired_width(widths[3] - 8.0));
-                                        }
+                                        // H-FIELD inti: widget+validasi per tipe;
+                                        // tipe lain generik string (Batch 6).
+                                        let canon = self.values.entry(key.clone())
+                                            .or_insert_with(|| f.spec.default_canonical());
+                                        let state = self.field_states.entry(key.clone()).or_default();
+                                        field::field_widget(ui, &key, &f.spec, canon, state, f.read_only, widths[3]);
                                     });
                             });
                         }
                         let _ = render_row;
-                    });
+                    })
+                    }).inner;
                 self.table_scroll = out.state.offset;
             });
                 if self.show_graph {
                     ui.separator();
-                    let prefs_key = format!("{}:{}", self.router_tabs.get(self.active_tab).map(|t| t.name.clone()).unwrap_or_default(), menu.name);
+                    let prefs_key = format!("{}:{}", self.router_tabs.get(self.active_tab).map(|t| t.name.clone()).unwrap_or_default(), interfaces::menu_key(&menu));
                     let mut prefs = self.graph_prefs.get(&prefs_key).cloned().unwrap_or_default();
                     ui.horizontal(|ui| {
                         ui.label("Rentang:");
@@ -1248,6 +2482,7 @@ impl eframe::App for App {
         apply_theme(ctx, self.dark_mode);
         self.frames += 1;
         if let Some(path) = self.screenshot_path.clone() {
+            ctx.request_repaint();
             if self.frames == 8 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
             }
@@ -1275,6 +2510,7 @@ impl eframe::App for App {
         match self.screen {
             Screen::Splash => self.splash(ctx),
             Screen::Main => self.main_ui(ctx),
+            Screen::Gallery => self.gallery_ui(ctx),
         }
         if matches!(self.conn.state, ConnState::Reconnecting { .. }) {
             ctx.request_repaint_after(Duration::from_millis(200));
@@ -1288,7 +2524,14 @@ fn main() -> eframe::Result<()> {
         .iter()
         .position(|a| a == "--screenshot")
         .and_then(|i| args.get(i + 1).cloned());
-    let skip_splash = args.iter().any(|a| a == "--main" || a == "--graph");
+    let gallery = args.iter().any(|a| a == "--gallery");
+    let form_type = args
+        .iter()
+        .position(|a| a == "--form-type")
+        .and_then(|i| args.get(i + 1).cloned());
+    let neighbors_qc = args.iter().any(|a| a == "--neighbors");
+    let skip_splash =
+        gallery || neighbors_qc || args.iter().any(|a| a == "--main" || a == "--graph");
     let show_graph = args.iter().any(|a| a == "--graph");
     let force_dark = args.iter().any(|a| a == "--dark");
     let options = eframe::NativeOptions {
@@ -1300,7 +2543,32 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "SMI WinBox",
         options,
-        Box::new(move |_cc| { let mut app = App::new(screenshot, skip_splash); app.show_graph = show_graph; if force_dark { app.dark_mode = true; } Ok(Box::new(app)) }),
+        Box::new(move |_cc| {
+            let mut app = App::new(screenshot, skip_splash);
+            app.show_graph = show_graph;
+            if neighbors_qc {
+                // QC visual Batch 3: contoh sintetis offline, tanpa jaringan.
+                for fixture in neighbor::synthetic_fixtures() {
+                    let _ = app.neighbors.ingest_bytes(&fixture, None);
+                }
+                app.show_neighbors = true;
+            }
+            if force_dark { app.dark_mode = true; }
+            if gallery { app.screen = Screen::Gallery; }
+            if let Some(want) = &form_type {
+                // Pilih form pertama bertipe itu (QC screenshot per engine).
+                'outer: for (mi, menu) in app.menus.iter().enumerate() {
+                    for (fi, form) in menu.forms.iter().enumerate() {
+                        if &form.ty == want {
+                            app.selected_menu = mi;
+                            app.selected_form = fi;
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 
@@ -1389,4 +2657,117 @@ mod tests {
         assert!(matches!(r.state, ConnState::Reconnecting { attempt: 1 }));
         assert!(!r.tick());
     }
+    #[test]
+    fn jendela_neighbors_render_dan_dedup() {
+        // Batch 3: contoh sintetis offline masuk daftar dedup dan
+        // jendela Neighbors dirender satu frame tanpa panic.
+        let mut app = App::new(None, true);
+        for fixture in neighbor::synthetic_fixtures() {
+            app.neighbors.ingest_bytes(&fixture, None).unwrap();
+        }
+        assert_eq!(app.neighbors.devices.len(), 3);
+        app.show_neighbors = true;
+        app.neighbor_selected = Some("mac:4C:5E:0C:01:02:03".into());
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.neighbor_ui(ctx);
+        });
+        assert!(app.show_neighbors);
+    }
+
+    #[test]
+    fn render_semua_form_descriptor_nyata_tidak_panic() {
+        // Audit Batch 6: setiap form 7.25.2 dirender satu frame lewat
+        // engine generik (map/item/doit/query/action/setup/alias/
+        // termopen) + H-COND. Di checkout tanpa descriptor, fixture
+        // tertanam tetap dirender.
+        let mut app = App::new(None, true);
+        let menus = app.menus.clone();
+        let total_forms: usize = menus.iter().map(|m| m.forms.len()).sum();
+        assert!(total_forms > 0);
+        let mut by_type: HashMap<String, usize> = HashMap::new();
+        let ctx = egui::Context::default();
+        for menu in &menus {
+            for form in &menu.forms {
+                *by_type.entry(form.ty.clone()).or_default() += 1;
+                app.runtime = None;
+                app.runtime_key.clear();
+                let menu_c = menu.clone();
+                let form_c = form.clone();
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.engine_ui(ui, &menu_c, &form_c);
+                    });
+                });
+            }
+        }
+        if total_forms > 100 {
+            for ty in ["map", "item", "doit", "query", "action", "setup", "alias", "termopen"] {
+                assert!(
+                    by_type.get(ty).copied().unwrap_or(0) > 0,
+                    "tipe form {ty} tidak ter-render dari descriptor nyata"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn safe_mode_ui_toggle_commit_dan_putus_rollback() {
+        // Batch 4 wiring: banner/badge render saat ON, toggle lepas
+        // commit ke runtime form pemilik antrean, putus sesi rollback.
+        let mut app = App::new(None, true);
+        let menu = app.menus[app.selected_menu].clone();
+        let form = menu.forms[app.selected_form].clone();
+        app.runtime = Some(FormRuntime::new(&form));
+        app.runtime_key = format!("{}>{}:{}", menu.group, menu.name, form.title);
+        let rows_before = app.runtime.as_ref().unwrap().store.rows.len();
+
+        app.toggle_safe_mode();
+        assert!(app.safe_mode.is_on());
+        assert!(app.status.contains("Safe Mode ON"), "{}", app.status);
+        let values: BTreeMap<String, String> =
+            [("name".to_string(), "tertahan-ui".to_string())].into_iter().collect();
+        {
+            let mut rt = app.runtime.take().unwrap();
+            let out = app
+                .safe_mode
+                .add(values, &app.runtime_key.clone(), &mut rt.store, &mut rt.item)
+                .unwrap();
+            assert!(out.is_queued());
+            assert_eq!(rt.store.rows.len(), rows_before, "tertahan: store utuh");
+            app.runtime = Some(rt);
+        }
+        // Render satu frame main_ui (badge + banner antrean) tanpa panic.
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.main_ui(ctx));
+        assert!(app.safe_mode.is_on());
+
+        // Lepas = commit ke runtime yang sama.
+        app.toggle_safe_mode();
+        assert_eq!(app.safe_mode.state(), &safe_mode::SafeModeState::Off);
+        assert!(app.status.contains("commit 1 perubahan"), "{}", app.status);
+        assert_eq!(app.runtime.as_ref().unwrap().store.rows.len(), rows_before + 1);
+
+        // ON lagi, antrekan, lalu putus sesi = rollback terbukti.
+        app.toggle_safe_mode();
+        {
+            let mut rt = app.runtime.take().unwrap();
+            let values: BTreeMap<String, String> =
+                [("name".to_string(), "dibuang".to_string())].into_iter().collect();
+            app.safe_mode
+                .add(values, &app.runtime_key.clone(), &mut rt.store, &mut rt.item)
+                .unwrap();
+            app.runtime = Some(rt);
+        }
+        app.session_dropped();
+        assert_eq!(
+            app.safe_mode.state(),
+            &safe_mode::SafeModeState::RolledBack { discarded: 1 }
+        );
+        assert!(app.status.contains("ROLLBACK"), "{}", app.status);
+        assert_eq!(app.runtime.as_ref().unwrap().store.rows.len(), rows_before + 1);
+        // Banner rollback render tanpa panic.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.main_ui(ctx));
+    }
+
 }

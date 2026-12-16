@@ -180,8 +180,10 @@ Satu binary native, ringan, tanpa runtime tambahan. State per router ringan, cac
 
 | Phase | Isi | Status |
 |---|---|---|
-| **0** | Blueprint, inventaris paritas, PoC protokol Rust — codec M2, EC-SRP5, legacy MD5, parser descriptor toleran (**13/13 test lolos**) | ✅ Selesai |
-| **1** | MVP GUI: splash branding + tombol WhatsApp, address book, login anti-relog, renderer menu/tabel/form generik, terminal | 🔨 Berjalan |
+| **0** | Blueprint, inventaris paritas, PoC protokol Rust — codec M2, EC-SRP5, legacy MD5, parser descriptor toleran (**14/14 test lolos**) | ✅ Selesai |
+| **1** | MVP GUI: splash branding + tombol WhatsApp, address book, renderer menu/tabel/form generik, terminal, tema terang/gelap, shortcut, grafik | ✅ Selesai |
+| **1b** | Fondasi paritas: loader descriptor + pred (187 menu/838 form/13.256 field cocok inventaris), **75/75 tipe field** widget+validasi+round-trip, renderer kondisional tab/tuple/cond/deck/union/graph/statusbar/toolbar, engine form map/item/doit/query/action/setup/termopen, engine sesi M2 + CRUD melawan mock lokal, auto-reconnect backoff (**33/33 test aplikasi lolos**, semua 838 form ter-render uji) | ✅ Selesai (offline/mock) |
+| **1c** | Login + operasi router nyata (target uji/CHR) | 🔨 Menunggu target uji |
 | **2** | Paritas batch per menu: Safe Mode, Files, MAC connect, RoMON, grafik, tools | 📋 Antre |
 | **3** | Uji lintas RouterOS (CHR + router nyata), adapter legacy 3.xx | 📋 Antre |
 | **4** | Rilis bertanda tangan digital + installer | 📋 Antre |

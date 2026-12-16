@@ -25,6 +25,19 @@ di-skip dan dicatat, tidak menjatuhkan sesi.
 Inventaris descriptor RouterOS 7.25.2 mencatat 187 menu, 838 form, dan
 13.256 field; angka itu menjadi checklist paritas proyek.
 
+Renderer menangani seluruh 75 tipe field inventaris (keluarga
+number/string/bool/enum/alamat/waktu inti plus big*, multi*, range,
+set, script, raw, dan kawan-kawannya) dengan validasi dan round-trip
+nilai tampil/edit/simpan, serta node struktural/kondisional tab,
+tuple, separator, slot, cond, dynamic, static, opt, union, deck,
+graph, statusbar, toolbar, dan contextmenu. Engine form generik
+menjalankan delapan tipe form descriptor (map, item, doit, query,
+action, setup, alias, termopen): CRUD map dengan dialog
+apply/cancel dan undo, streaming query mulai/berhenti, wizard setup
+per tab, dan terminal tertanam. Selama pengembangan offline, engine
+itu berjalan melawan store dan mock server lokal berlabel jelas —
+bukan data router — sampai login router nyata terbukti di target uji.
+
 ## Protokol
 
 - Transport M2 (TLV) di TCP 8291.
@@ -41,7 +54,8 @@ Inventaris descriptor RouterOS 7.25.2 mencatat 187 menu, 838 form, dan
 - State jendela disimpan ringan per router dengan batas ukuran dan
   validasi skema; state rusak diganti sesi bersih.
 - Cache descriptor diikat ke versi RouterOS dan hash isinya.
-- Koneksi putus disambung ulang otomatis dengan backoff.
+- Koneksi putus disambung ulang otomatis dengan backoff
+  (1, 2, 4, ... maks 30 detik), state sesi dipertahankan.
 
 ## Keamanan
 
