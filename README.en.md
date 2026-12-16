@@ -89,6 +89,18 @@ The patches make WinBox 3 tolerant of the version gate and new fields, so versio
 **Why not WinBox 4?**
 Many technicians are faster and more comfortable with the WinBox v3 look and workflow. This package keeps that comfort on the latest RouterOS.
 
+## ❤️ Donations
+
+SMI WinBox is free to use. If this patch saved you from a forced migration to WinBox 4, buy a coffee via QRIS:
+
+<div align="center">
+
+<img src="qris-donasi.jpg" alt="QRIS Donation Mandela Cafe" width="320"/>
+
+**Mandela Cafe** · NMID ID1021104951962 · One QRIS for all
+
+</div>
+
 ## 🤝 Need MikroTik setup help?
 
 Built by a practitioner who handles ISP networks, RT/RW Net, hotspot, PPPoE, load balancing, and RouterOS troubleshooting every day.

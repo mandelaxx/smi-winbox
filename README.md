@@ -145,6 +145,18 @@ Patch-nya membuat WinBox 3 toleran terhadap gate versi dan field baru, jadi vers
 **Kenapa bukan WinBox 4?**
 Karena banyak teknisi lebih cepat dan nyaman dengan tampilan serta alur WinBox v3. Paket ini mempertahankan kenyamanan itu di RouterOS terbaru.
 
+## ❤️ Donasi
+
+SMI WinBox gratis dipakai. Kalau patch ini menyelamatkan kamu dari migrasi paksa ke WinBox 4, traktir kopi lewat QRIS:
+
+<div align="center">
+
+<img src="qris-donasi.jpg" alt="QRIS Donasi Mandela Cafe" width="320"/>
+
+**Mandela Cafe** · NMID ID1021104951962 · Satu QRIS untuk semua
+
+</div>
+
 ## 🤝 Butuh jasa setting MikroTik?
 
 Paket ini dibuat oleh praktisi yang setiap hari menangani jaringan ISP, RT/RW Net, hotspot, PPPoE, load balancing, dan troubleshooting RouterOS.
