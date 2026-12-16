@@ -1,8 +1,0 @@
-# Sertifikat & rahasia signing TIDAK PERNAH masuk repo.
-# PFX/password/PIN hanya hidup di Secure Vault / hardware token / env sesaat.
-*.pfx
-*.p12
-*.pvk
-*.key
-*password*
-*pin*
