@@ -31,6 +31,12 @@ struct Entry {
     port: u16,
     user: String,
     note: String,
+    #[serde(default)]
+    session: String,
+    #[serde(default, rename = "group")]
+    group_name: String,
+    #[serde(default)]
+    romon: String,
     /// Password terenkripsi AES-128-CBC+HMAC (hex), hanya bila pengguna
     /// memilih menyimpan. Default: tidak disimpan sama sekali.
     password_enc: Option<String>,
@@ -136,7 +142,7 @@ fn load_session() -> Session {
     let path = data_dir().join("session.json");
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
         .unwrap_or_default()
 }
 fn save_session(s: &Session) {
@@ -166,23 +172,26 @@ fn load_descriptors() -> (Vec<Menu>, Vec<String>, String) {
         if let Ok(rd) = std::fs::read_dir(&cand) {
             let mut menus = Vec::new();
             let mut files = 0;
-            for e in rd.flatten() {
-                if e.path().extension().map(|x| x == "jg").unwrap_or(false) {
-                    if let Ok(text) = std::fs::read_to_string(e.path()) {
+            let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                let e = path;
+                if e.extension().map(|x| x == "jg").unwrap_or(false) {
+                    if let Ok(text) = std::fs::read_to_string(&e) {
                         match parse_jg(&text) {
                             Ok(root) => {
                                 let _ = analyze(&root);
                                 menus.extend(menus_from_descriptor(&root, &desc::DeviceCaps::default(), &mut warnings));
                                 files += 1;
                             }
-                            Err(err) => warnings.push(format!("{}: {err}", e.path().display())),
+                            Err(err) => warnings.push(format!("{}: {err}", e.display())),
                         }
                     }
                 }
             }
             if files > 0 {
                 warnings.sort(); warnings.dedup();
-                menus.sort_by(|a, b| (a.group.clone(), a.name.clone()).cmp(&(b.group.clone(), b.name.clone())));
+                menus.sort_by_key(|m| menu_rank(m));
                 return (menus, warnings, format!("descriptor {} ({files} file .jg)", cand.display()));
             }
         }
@@ -442,11 +451,19 @@ fn apply_graph_prefs(series: &[GraphSeries], prefs: &GraphPrefs) -> Vec<GraphSer
 }
 
 // ---------- Aplikasi ----------
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Splash,
+    Loader,
     Main,
     Gallery,
+}
+
+/// Satu jendela anak MDI (menu + form descriptor yang dibuka).
+#[derive(Clone, Copy, PartialEq)]
+struct ChildWin {
+    menu: usize,
+    form: usize,
 }
 
 struct App {
@@ -504,6 +521,22 @@ struct App {
     mac_connect: neighbor::MacConnect,
     mac_last_tick: Option<Instant>,
     discovery: Option<neighbor::Discovery>,
+    // Loader WinBox 3 (Addresses)
+    loader_tab: usize,
+    loader_selected: Option<usize>,
+    keep_password: bool,
+    autosave_session: bool,
+    open_new_window: bool,
+    auto_reconnect: bool,
+    loader_note: String,
+    loader_session: String,
+    loader_group: String,
+    loader_romon: String,
+    loader_find: String,
+    // MDI jendela utama
+    children: Vec<ChildWin>,
+    expanded: std::collections::HashSet<String>,
+    show_terminal: bool,
 }
 
 /// Runtime engine satu form (Batch 6 + CRUD Batch 2, data mock).
@@ -545,26 +578,234 @@ impl FormRuntime {
     }
 }
 
+
+// ---------- Pohon menu WinBox 3 ----------
+// Urutan/struktur persis menu kiri WinBox 3; submenu dari grup
+// descriptor. Menu descriptor di luar daftar inti (versi RouterOS
+// lebih baru) tetap tampil sesudahnya — tidak ada yang hilang.
+const WINBOX_TREE: &[&str] = &[
+    "Quick Set", "CAPsMAN", "Interfaces", "Wireless", "Bridge", "PPP",
+    "Switch", "Mesh", "IP", "MPLS", "Routing", "System", "Queues",
+    "Files", "Log", "RADIUS", "Tools", "New Terminal", "Make Supout.rif",
+];
+const WINBOX_GROUPS: &[&str] = &["Switch", "IP", "MPLS", "Routing", "System", "Tools"];
+
+fn menu_rank(m: &Menu) -> (usize, usize, String) {
+    // Inti WinBox 3 dulu sesuai urutan pohon; submenu mengikuti
+    // urutan descriptor (stabil), sisanya di belakang.
+    let top = if m.group.is_empty() {
+        WINBOX_TREE.iter().position(|t| *t == m.name)
+    } else if m.group == "Wireless" {
+        WINBOX_TREE.iter().position(|t| *t == m.name)
+    } else {
+        WINBOX_TREE.iter().position(|t| *t == m.group)
+    };
+    match top {
+        Some(i) => (0, i, String::new()),
+        None => (1, 0, format!("{}>{}", m.group, m.name)),
+    }
+}
+
+enum TreeItem {
+    Leaf { label: String, menu: usize },
+    Group { label: String, menus: Vec<usize> },
+}
+
+fn winbox_tree(menus: &[Menu]) -> Vec<TreeItem> {
+    let mut used = vec![false; menus.len()];
+    let mut out = Vec::new();
+    let find = |menus: &[Menu], group: &str, name: &str| {
+        menus.iter().position(|m| m.group == group && m.name == name)
+    };
+    for label in WINBOX_TREE {
+        if WINBOX_GROUPS.contains(label) {
+            let subs: Vec<usize> = menus
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.group == *label)
+                .map(|(i, _)| i)
+                .collect();
+            if !subs.is_empty() {
+                for &i in &subs { used[i] = true; }
+                out.push(TreeItem::Group { label: label.to_string(), menus: subs });
+                continue;
+            }
+        }
+        // Leaf: top-level, atau menu grup Wireless (CAPsMAN/Wireless).
+        let idx = find(menus, "", label)
+            .or_else(|| find(menus, "Wireless", label));
+        if let Some(i) = idx {
+            used[i] = true;
+            out.push(TreeItem::Leaf { label: label.to_string(), menu: i });
+        } else {
+            // Tetap tampil (mis. Quick Set tanpa descriptor): klik
+            // memberi status jujur, bukan menu hilang.
+            out.push(TreeItem::Leaf { label: label.to_string(), menu: usize::MAX });
+        }
+    }
+    // Sisa descriptor: grup lain (IPv6/IoT/Dude/...) lalu leaf lain.
+    let mut rest_groups: Vec<String> = Vec::new();
+    for (i, m) in menus.iter().enumerate() {
+        if !used[i] && !m.group.is_empty() && !rest_groups.contains(&m.group) {
+            rest_groups.push(m.group.clone());
+        }
+    }
+    for g in rest_groups {
+        let subs: Vec<usize> = menus
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| !used[*i] && m.group == g)
+            .map(|(i, _)| i)
+            .collect();
+        for &i in &subs { used[i] = true; }
+        out.push(TreeItem::Group { label: g, menus: subs });
+    }
+    for (i, m) in menus.iter().enumerate() {
+        if !used[i] {
+            out.push(TreeItem::Leaf { label: m.name.clone(), menu: i });
+        }
+    }
+    out
+}
+
+/// Ikon menu kecil digambar vektor (tanpa aset/font emoji).
+fn draw_menu_icon(p: &egui::Painter, rect: egui::Rect, label: &str, color: egui::Color32) {
+    let c = rect.center();
+    let s = egui::Stroke::new(1.4_f32, color);
+    match label {
+        "Quick Set" => {
+            let pts = vec![
+                c + egui::vec2(1.0, -7.0), c + egui::vec2(-4.0, 1.0),
+                c + egui::vec2(0.0, 1.0), c + egui::vec2(-1.0, 7.0),
+                c + egui::vec2(4.0, -1.0), c + egui::vec2(0.0, -1.0),
+            ];
+            p.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+        }
+        "CAPsMAN" | "Wireless" | "WiFi" => {
+            let base = c + egui::vec2(0.0, 5.0);
+            for r in [3.5, 6.0, 8.5] {
+                let pts: Vec<egui::Pos2> = (0..=12).map(|i| {
+                    let a = std::f32::consts::PI * (0.78 + 0.44 * i as f32 / 12.0);
+                    base + egui::vec2(r * a.cos(), -r * a.sin())
+                }).collect();
+                p.add(egui::Shape::line(pts, s));
+            }
+            p.circle_filled(base, 1.6, color);
+        }
+        "Interfaces" | "Switch" => {
+            p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(13.0, 8.0)), 1.0, s);
+            for dx in [-4.0, 0.0, 4.0] {
+                p.line_segment([c + egui::vec2(dx, 4.0), c + egui::vec2(dx, 7.0)], s);
+                p.circle_filled(c + egui::vec2(dx, -1.0), 1.2, color);
+            }
+        }
+        "Bridge" => {
+            p.line_segment([c + egui::vec2(-7.0, 4.0), c + egui::vec2(7.0, 4.0)], s);
+            p.circle_stroke(c + egui::vec2(0.0, 4.0), 6.0, s);
+            for dx in [-4.0, 0.0, 4.0] {
+                p.line_segment([c + egui::vec2(dx, 4.0), c + egui::vec2(dx, -1.0)], s);
+            }
+        }
+        "PPP" | "RADIUS" => {
+            p.circle_stroke(c + egui::vec2(-2.5, -2.5), 3.0, s);
+            p.circle_stroke(c + egui::vec2(3.5, 3.5), 3.0, s);
+            p.line_segment([c + egui::vec2(-0.5, -0.5), c + egui::vec2(1.5, 1.5)], s);
+        }
+        "Mesh" => {
+            let pts = [
+                c + egui::vec2(-6.0, -4.0), c + egui::vec2(6.0, -4.0),
+                c + egui::vec2(0.0, 5.0), c + egui::vec2(-6.0, 5.0),
+            ];
+            for a in pts { for b in pts { p.line_segment([a, b], egui::Stroke::new(0.8_f32, color)); } }
+            for a in pts { p.circle_filled(a, 2.0, color); }
+        }
+        "IP" | "IPv6" => {
+            p.circle_stroke(c, 6.5, s);
+            p.line_segment([c + egui::vec2(-6.5, 0.0), c + egui::vec2(6.5, 0.0)], s);
+            p.line_segment([c + egui::vec2(0.0, -6.5), c + egui::vec2(0.0, 6.5)], s);
+        }
+        "MPLS" => {
+            p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(12.0, 7.0)), 1.0, s);
+            p.circle_filled(c + egui::vec2(-3.5, 0.0), 1.5, color);
+        }
+        "Routing" => {
+            p.circle_stroke(c, 6.5, s);
+            let pts = vec![c + egui::vec2(4.0, -4.0), c + egui::vec2(-1.0, 1.0), c + egui::vec2(-4.0, 4.0), c + egui::vec2(1.0, -1.0)];
+            p.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+        }
+        "System" => {
+            p.circle_stroke(c, 3.2, s);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let d = egui::vec2(a.cos(), a.sin());
+                p.line_segment([c + d * 4.2, c + d * 6.8], s);
+            }
+        }
+        "Queues" => {
+            for (i, h) in [4.0, 8.0, 12.0].iter().enumerate() {
+                let x = c.x - 5.0 + i as f32 * 5.0;
+                p.rect_filled(egui::Rect::from_min_max(
+                    egui::pos2(x - 1.8, c.y + 6.0 - h), egui::pos2(x + 1.8, c.y + 6.0)), 0.0, color);
+            }
+        }
+        "Files" => {
+            p.rect_stroke(egui::Rect::from_min_max(c + egui::vec2(-7.0, -3.0), c + egui::vec2(7.0, 6.0)), 1.0, s);
+            p.line_segment([c + egui::vec2(-7.0, -3.0), c + egui::vec2(-3.0, -6.0)], s);
+            p.line_segment([c + egui::vec2(-3.0, -6.0), c + egui::vec2(2.0, -6.0)], s);
+        }
+        "Log" => {
+            for dy in [-4.5, 0.0, 4.5] {
+                p.line_segment([c + egui::vec2(-6.0, dy), c + egui::vec2(6.0, dy)], s);
+            }
+        }
+        "Tools" => {
+            p.line_segment([c + egui::vec2(-5.0, 5.0), c + egui::vec2(3.0, -3.0)],
+                egui::Stroke::new(2.6_f32, color));
+            p.circle_stroke(c + egui::vec2(4.5, -4.5), 3.0, s);
+        }
+        "New Terminal" => {
+            p.rect_filled(egui::Rect::from_center_size(c, egui::vec2(14.0, 11.0)), 1.0, color);
+            p.text(c + egui::vec2(-4.0, 0.0), egui::Align2::CENTER_CENTER, ">_",
+                egui::FontId::monospace(8.0), egui::Color32::WHITE);
+        }
+        "Make Supout.rif" => {
+            p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(10.0, 13.0)), 1.0, s);
+            for dy in [-2.5, 0.5, 3.5] {
+                p.line_segment([c + egui::vec2(-3.0, dy), c + egui::vec2(3.0, dy)], s);
+            }
+        }
+        _ => {
+            p.circle_stroke(c, 4.5, s);
+            p.circle_filled(c, 1.6, color);
+        }
+    }
+}
+
 impl App {
-    fn new(screenshot_path: Option<String>, skip_splash: bool) -> Self {
+    fn new(screenshot_path: Option<String>, start: Screen) -> Self {
         let (menus, warnings, descriptor_src) = load_descriptors();
         let session = load_session();
         let selected_menu = menus
             .iter()
             .position(|m| format!("{}>{}", m.group, m.name) == session.selected_menu)
+            .or_else(|| menus.iter().position(|m| m.group.is_empty() && m.name == "Interfaces"))
             .unwrap_or(0);
+        let first_entry = std::fs::read_to_string(data_dir().join("address-book.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<Entry>>(s.trim_start_matches('\u{feff}')).ok())
+            .and_then(|v| v.into_iter().next());
         let entries: Vec<Entry> = std::fs::read_to_string(data_dir().join("address-book.json"))
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
             .unwrap_or_default();
         Self {
-            screen: if skip_splash { Screen::Main } else { Screen::Splash },
+            screen: start,
             entries,
             form: Entry { port: 8291, ..Default::default() },
             form_password: String::new(),
             form_save_password: false,
             login_host: session.last_host.clone(),
-            login_user: "admin".into(),
+            login_user: first_entry.as_ref().map(|e| e.user.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| "admin".into()),
             login_password: String::new(),
             status: "Belum terhubung. Engine sesi teruji melawan mock lokal; login router nyata menunggu kredensial/target uji.".into(),
             menus,
@@ -582,7 +823,7 @@ impl App {
                 field::FieldState::default();
                 field::gallery_rows().len() + field::gallery_rows_adv().len()
             ],
-            search: String::new(),
+            search: "all".into(),
             terminal: vec![
                 "SMI WinBox Terminal (mock lokal — belum terhubung router nyata)".into(),
                 "Ketik 'help'. Terminal M2 nyata aktif sesudah login CHR terbukti.".into(),
@@ -622,7 +863,54 @@ impl App {
             mac_connect: neighbor::MacConnect::default(),
             mac_last_tick: None,
             discovery: None,
+            loader_tab: 0,
+            loader_selected: if first_entry.is_some() { Some(0) } else { None },
+            keep_password: true,
+            autosave_session: false,
+            open_new_window: false,
+            auto_reconnect: true,
+            loader_note: first_entry.as_ref().map(|e| e.note.clone()).unwrap_or_default(),
+            loader_session: first_entry.as_ref().map(|e| e.session.clone()).unwrap_or_default(),
+            loader_group: first_entry.as_ref().map(|e| e.group_name.clone()).unwrap_or_default(),
+            loader_romon: first_entry.as_ref().map(|e| e.romon.clone()).unwrap_or_default(),
+            loader_find: String::new(),
+            children: vec![ChildWin { menu: selected_menu, form: 0 }],
+            expanded: std::collections::HashSet::new(),
+            show_terminal: false,
         }
+    }
+
+    fn open_child(&mut self, menu: usize, form: usize) {
+        if menu >= self.menus.len() { return; }
+        self.selected_menu = menu;
+        self.selected_form = form;
+        self.session.selected_menu =
+            format!("{}>{}", self.menus[menu].group, self.menus[menu].name);
+        save_session(&self.session);
+        if let Some(pos) = self.children.iter().position(|c| c.menu == menu) {
+            self.children[pos].form = form;
+            let child = self.children.remove(pos);
+            self.children.push(child);
+        } else {
+            self.children.push(ChildWin { menu, form });
+        }
+    }
+
+    fn goto_loader(&mut self, ctx: &egui::Context) {
+        self.screen = Screen::Loader;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+            "SMI WinBox (Addresses) — settingmikrotikindonesia.com".into()));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+            egui::vec2(940.0, 700.0)));
+    }
+
+    fn goto_main(&mut self, ctx: &egui::Context) {
+        self.screen = Screen::Main;
+        let host = if self.login_host.is_empty() { "mock lokal".to_string() } else { self.login_host.clone() };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+            format!("{}@{} (mock) — SMI WinBox", self.login_user, host)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+            egui::vec2(1280.0, 800.0)));
     }
 
     fn save_entries(&self) {
@@ -701,10 +989,458 @@ impl App {
                     )
                     .clicked()
                 {
-                    self.screen = Screen::Main;
+                    self.goto_loader(ctx);
                 }
             });
         });
+    }
+
+    /// Loader/address book persis WinBox 3 (Addresses): File/Tools,
+    /// Connect To/Login/Password/Session/Note/Group/RoMON Agent,
+    /// checkbox kanan, Add/Set + Connect, tab Managed/Neighbors,
+    /// tabel Address/User/Session/Note, status "N items".
+    fn loader_ui(&mut self, ctx: &egui::Context) {
+        // Bilah menu File | Tools
+        egui::TopBottomPanel::top("loader-menu")
+            .frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill)
+                .inner_margin(egui::Margin::symmetric(4.0, 1.0)))
+            .show(ctx, |ui| {
+                ui.visuals_mut().widgets.inactive.bg_fill = ui.visuals().panel_fill;
+                ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                ui.horizontal(|ui| {
+                    ui.menu_button("File", |ui| {
+                        if ui.button("New Connection").clicked() {
+                            self.login_host.clear();
+                            self.login_password.clear();
+                            self.loader_selected = None;
+                            ui.close_menu();
+                        }
+                        if ui.button("Neighbors").clicked() {
+                            self.loader_tab = 1;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Exit").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                    ui.menu_button("Tools", |ui| {
+                        if ui.button("Neighbors (discovery MNDP)").clicked() {
+                            self.show_neighbors = true;
+                            ui.close_menu();
+                        }
+                        if ui.button("Pengaturan Shortcut").clicked() {
+                            self.show_shortcuts = true;
+                            ui.close_menu();
+                        }
+                        if ui.button(if self.dark_mode { "Mode Terang" } else { "Mode Gelap" }).clicked() {
+                            self.toggle_theme();
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Chat WhatsApp — Order Jasa Setting MikroTik").clicked() {
+                            let _ = open::that(WA_URL);
+                            ui.close_menu();
+                        }
+                        if ui.button("settingmikrotikindonesia.com").clicked() {
+                            let _ = open::that(SITE_URL);
+                            ui.close_menu();
+                        }
+                    });
+                });
+            });
+        // Status bar bawah: "N items" + label mock jujur
+        egui::TopBottomPanel::bottom("loader-status")
+            .frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill)
+                .inner_margin(egui::Margin::symmetric(6.0, 2.0)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} items", self.entries.len()));
+                    ui.separator();
+                    ui.label("SMI WinBox — engine mock lokal, belum login router nyata");
+                    ui.separator();
+                    ui.label(&self.descriptor_src);
+                });
+            });
+        self.neighbor_ui(ctx);
+        if self.show_shortcuts {
+            self.shortcuts_window(ctx);
+        }
+
+        let mut do_connect = false;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill)
+                .inner_margin(egui::Margin::symmetric(10.0, 8.0)))
+            .show(ctx, |ui| {
+                let label_w = 104.0;
+                let check_w = 196.0;
+                let input_w = (ui.available_width() - label_w - check_w - 18.0).max(220.0);
+                let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(label_w, 22.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| { ui.label(label); },
+                        );
+                        add(ui);
+                    });
+                    ui.add_space(3.0);
+                };
+                // Baris 1-4 dengan checkbox kanan seperti WinBox 3
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(label_w, 22.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| { ui.label("Connect To:"); });
+                    ui.add_sized([input_w, 22.0], egui::TextEdit::singleline(&mut self.login_host));
+                    ui.checkbox(&mut self.keep_password, "Keep Password");
+                });
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(label_w, 22.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| { ui.label("Login:"); });
+                    ui.add_sized([input_w, 22.0], egui::TextEdit::singleline(&mut self.login_user));
+                    ui.checkbox(&mut self.autosave_session, "Autosave Session");
+                });
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(label_w, 22.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| { ui.label("Password:"); });
+                    let resp = ui.add_sized([input_w, 22.0],
+                        egui::TextEdit::singleline(&mut self.login_password).password(true));
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        do_connect = true;
+                    }
+                    ui.checkbox(&mut self.open_new_window, "Open In New Window");
+                });
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(label_w, 22.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| { ui.label("Session:"); });
+                    let mut sessions: Vec<String> = self.entries.iter()
+                        .map(|e| e.session.clone()).filter(|s| !s.is_empty()).collect();
+                    sessions.sort(); sessions.dedup();
+                    ui.add_sized([input_w - 92.0, 22.0],
+                        egui::TextEdit::singleline(&mut self.loader_session));
+                    ui.menu_button("v", |ui| {
+                        for sname in &sessions {
+                            if ui.button(sname).clicked() {
+                                self.loader_session = sname.clone();
+                                ui.close_menu();
+                            }
+                        }
+                        if sessions.is_empty() { ui.weak("(belum ada sesi tersimpan)"); }
+                    });
+                    if ui.add_sized([64.0, 22.0], egui::Button::new("Browse...")).clicked() {
+                        self.status = "Browse sesi: pilih dari daftar ▾ atau ketik nama sesi.".into();
+                    }
+                    ui.checkbox(&mut self.auto_reconnect, "Auto Reconnect");
+                });
+                ui.add_space(3.0);
+                row(ui, "Note:", &mut |ui: &mut egui::Ui| {
+                    ui.add_sized([input_w, 22.0], egui::TextEdit::singleline(&mut self.loader_note));
+                });
+                row(ui, "Group:", &mut |ui: &mut egui::Ui| {
+                    ui.add_sized([input_w - 28.0, 22.0],
+                        egui::TextEdit::singleline(&mut self.loader_group));
+                    let mut groups: Vec<String> = self.entries.iter()
+                        .map(|e| e.group_name.clone()).filter(|s| !s.is_empty()).collect();
+                    groups.sort(); groups.dedup();
+                    ui.menu_button("v", |ui| {
+                        for g in &groups {
+                            if ui.button(g).clicked() {
+                                self.loader_group = g.clone();
+                                ui.close_menu();
+                            }
+                        }
+                        if groups.is_empty() { ui.weak("(belum ada grup)"); }
+                    });
+                });
+                row(ui, "RoMON Agent:", &mut |ui: &mut egui::Ui| {
+                    ui.add_sized([input_w - 28.0, 22.0],
+                        egui::TextEdit::singleline(&mut self.loader_romon));
+                    ui.menu_button("v", |ui| {
+                        if ui.button(&self.login_host.clone()).clicked() {
+                            self.loader_romon = self.login_host.clone();
+                            ui.close_menu();
+                        }
+                    });
+                });
+                // Add/Set kiri, Connect kanan
+                ui.horizontal(|ui| {
+                    ui.add_space(label_w + 4.0);
+                    if ui.add_sized([84.0, 24.0], egui::Button::new("Add/Set")).clicked() {
+                        self.loader_add_set();
+                    }
+                    let spacer = (ui.available_width() - 92.0).max(0.0);
+                    ui.add_space(spacer);
+                    let connect = egui::Button::new(
+                        egui::RichText::new("Connect").strong())
+                        .stroke(egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(60, 60, 60)));
+                    if ui.add_sized([84.0, 24.0], connect).clicked() {
+                        do_connect = true;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.separator();
+                // Tab Managed | Neighbors
+                ui.horizontal(|ui| {
+                    for (i, name) in ["Managed", "Neighbors"].iter().enumerate() {
+                        let sel = self.loader_tab == i;
+                        let fill = if sel {
+                            if self.dark_mode { egui::Color32::from_rgb(55,55,58) }
+                            else { egui::Color32::WHITE }
+                        } else if self.dark_mode { egui::Color32::from_rgb(40,40,42) }
+                        else { egui::Color32::from_rgb(232,232,232) };
+                        if ui.add(egui::Button::new(*name).fill(fill)
+                            .stroke(egui::Stroke::new(0.8_f32, egui::Color32::from_rgb(160,160,160))))
+                            .clicked() {
+                            self.loader_tab = i;
+                        }
+                    }
+                });
+                if self.loader_tab == 1 {
+                    ui.add_space(4.0);
+                    ui.label("Neighbors — discovery MNDP (UDP 5678).");
+                    ui.horizontal(|ui| {
+                        if ui.button("Buka jendela Neighbors").clicked() {
+                            self.show_neighbors = true;
+                        }
+                        if ui.button("Muat contoh sintetis (offline)").clicked() {
+                            for fixture in neighbor::synthetic_fixtures() {
+                                let _ = self.neighbors.ingest_bytes(&fixture, None);
+                            }
+                            self.show_neighbors = true;
+                            self.status = "Contoh sintetis dimuat: 3 perangkat sesudah dedup.".into();
+                        }
+                    });
+                    ui.weak(&self.status);
+                    return;
+                }
+                // Toolbar tabel: - | filter | Set Master Password ... Find | all
+                ui.horizontal(|ui| {
+                    let has_sel = self.loader_selected.is_some();
+                    if ui.add_enabled(has_sel, egui::Button::new("−"))
+                        .on_hover_text("Remove alamat terpilih").clicked() {
+                        if let Some(i) = self.loader_selected.take() {
+                            if i < self.entries.len() {
+                                let removed = self.entries.remove(i);
+                                self.save_entries();
+                                self.status = format!("Alamat {} dihapus dari address book.", removed.host);
+                            }
+                        }
+                    }
+                    if ui.button("Filter").on_hover_text("Filter").clicked() {
+                        self.status = "Filter: ketik di Find untuk menyaring alamat.".into();
+                    }
+                    if ui.button("Set Master Password").clicked() {
+                        self.status = "Master password belum aktif — password tersimpan terenkripsi lokal per instalasi.".into();
+                    }
+                    let spacer = (ui.available_width() - 330.0).max(0.0);
+                    ui.add_space(spacer);
+                    ui.add_sized([120.0, 21.0],
+                        egui::TextEdit::singleline(&mut self.loader_find).hint_text("Find"));
+                    ui.add_sized([170.0, 21.0],
+                        egui::TextEdit::singleline(&mut self.search).hint_text("all"));
+                    ui.label("v");
+                });
+                ui.add_space(2.0);
+                self.loader_table(ui);
+                if !self.status.is_empty() {
+                    ui.add_space(3.0);
+                    ui.weak(&self.status);
+                }
+            });
+        if do_connect {
+            self.loader_connect(ctx);
+        }
+    }
+
+    fn loader_table(&mut self, ui: &mut egui::Ui) {
+        let find = self.loader_find.to_lowercase();
+        let group_filter = self.search.to_lowercase();
+        let rows: Vec<usize> = self.entries.iter().enumerate()
+            .filter(|(_, e)| {
+                (find.is_empty() || format!("{} {} {} {}", e.host, e.user, e.note, e.session)
+                    .to_lowercase().contains(&find))
+                && (group_filter.is_empty() || group_filter == "all"
+                    || e.group_name.to_lowercase().contains(&group_filter))
+            })
+            .map(|(i, _)| i).collect();
+        let total_w = ui.available_width();
+        let cols = [0.36, 0.20, 0.22, 0.22];
+        let headers = ["Address", "User", "Session", "Note"];
+        let dark = self.dark_mode;
+        let header_fill = if dark { egui::Color32::from_rgb(48,48,52) }
+            else { egui::Color32::from_rgb(240,240,240) };
+        let border = if dark { egui::Color32::from_rgb(80,80,84) }
+            else { egui::Color32::from_rgb(200,200,200) };
+        // Header kolom abu
+        let (hrect, _) = ui.allocate_exact_size(egui::vec2(total_w, 20.0), egui::Sense::hover());
+        let p = ui.painter_at(hrect);
+        p.rect_filled(hrect, 0.0, header_fill);
+        p.rect_stroke(hrect, 0.0, egui::Stroke::new(0.8_f32, border));
+        let mut x = hrect.left();
+        for (i, h) in headers.iter().enumerate() {
+            let w = total_w * cols[i];
+            p.text(egui::pos2(x + 4.0, hrect.center().y), egui::Align2::LEFT_CENTER,
+                *h, egui::FontId::proportional(12.0), ui.visuals().text_color());
+            if i > 0 {
+                p.line_segment([egui::pos2(x, hrect.top()), egui::pos2(x, hrect.bottom())],
+                    egui::Stroke::new(0.8_f32, border));
+            }
+            x += w;
+        }
+        let mut clicked: Option<usize> = None;
+        let mut double: Option<usize> = None;
+        let table_h = (ui.available_height() - 28.0).max(80.0);
+        egui::Frame::none()
+            .fill(if dark { egui::Color32::from_rgb(37,37,40) } else { egui::Color32::WHITE })
+            .stroke(egui::Stroke::new(0.8_f32, border))
+            .show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("loader-rows")
+            .max_height(table_h)
+            .min_scrolled_height(table_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (ri, &i) in rows.iter().enumerate() {
+                    let e = &self.entries[i];
+                    let addr = if e.port == 8291 || e.port == 0 { e.host.clone() }
+                        else { format!("{}:{}", e.host, e.port) };
+                    let cells = [addr, e.user.clone(), e.session.clone(), e.note.clone()];
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(total_w, 19.0), egui::Sense::click());
+                    let selected = self.loader_selected == Some(i);
+                    let p = ui.painter_at(rect);
+                    let fill = if selected {
+                        egui::Color32::from_rgb(0, 120, 215)
+                    } else if ri % 2 == 1 {
+                        if dark { egui::Color32::from_rgb(42,42,45) }
+                        else { egui::Color32::from_rgb(247,247,247) }
+                    } else if dark { egui::Color32::from_rgb(37,37,40) }
+                    else { egui::Color32::WHITE };
+                    p.rect_filled(rect, 0.0, fill);
+                    let fg = if selected { egui::Color32::WHITE } else { ui.visuals().text_color() };
+                    let mut cx = rect.left();
+                    for (ci, cell) in cells.iter().enumerate() {
+                        let w = total_w * cols[ci];
+                        p.text(egui::pos2(cx + 4.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER, cell,
+                            egui::FontId::proportional(12.0), fg);
+                        cx += w;
+                    }
+                    if resp.double_clicked() { double = Some(i); }
+                    else if resp.clicked() { clicked = Some(i); }
+                }
+                if rows.is_empty() {
+                    ui.weak("Belum ada alamat tersimpan. Isi Connect To lalu Add/Set.");
+                }
+            });
+            });
+        if let Some(i) = clicked.or(double) {
+            self.loader_selected = Some(i);
+            let e = self.entries[i].clone();
+            self.login_host = if e.port == 8291 || e.port == 0 { e.host.clone() }
+                else { format!("{}:{}", e.host, e.port) };
+            self.login_user = e.user.clone();
+            self.loader_note = e.note.clone();
+            self.loader_session = e.session.clone();
+            self.loader_group = e.group_name.clone();
+            self.loader_romon = e.romon.clone();
+            self.login_password = e.password_enc.as_deref()
+                .and_then(decrypt_password).unwrap_or_default();
+        }
+        if double.is_some() {
+            self.status = "Klik Connect untuk membuka sesi (mock lokal).".into();
+        }
+    }
+
+    fn loader_add_set(&mut self) {
+        let host = self.login_host.trim().to_string();
+        if host.is_empty() {
+            self.status = "Connect To kosong — isi alamat dulu.".into();
+            return;
+        }
+        let (addr, port) = match host.rsplit_once(':') {
+            Some((h, p)) if p.parse::<u16>().is_ok() && !h.is_empty() =>
+                (h.to_string(), p.parse::<u16>().unwrap()),
+            _ => (host.clone(), 8291),
+        };
+        let entry = Entry {
+            name: if self.loader_note.is_empty() { addr.clone() } else { self.loader_note.clone() },
+            host: addr.clone(),
+            port,
+            user: self.login_user.clone(),
+            note: self.loader_note.clone(),
+            session: self.loader_session.clone(),
+            group_name: self.loader_group.clone(),
+            romon: self.loader_romon.clone(),
+            password_enc: if self.keep_password && !self.login_password.is_empty() {
+                Some(encrypt_password(&self.login_password))
+            } else { None },
+        };
+        if let Some(i) = self.entries.iter().position(|e| e.host == addr && e.user == entry.user) {
+            self.entries[i] = entry;
+            self.loader_selected = Some(i);
+            self.status = format!("Alamat {addr} diperbarui (Add/Set).");
+        } else {
+            self.entries.push(entry);
+            self.loader_selected = Some(self.entries.len() - 1);
+            self.status = format!("Alamat {addr} ditambahkan ke address book.");
+        }
+        self.save_entries();
+    }
+
+    fn loader_connect(&mut self, ctx: &egui::Context) {
+        if self.login_host.trim().is_empty() {
+            self.status = "Connect To kosong — isi alamat router dulu.".into();
+            return;
+        }
+        self.session.last_host = self.login_host.clone();
+        save_session(&self.session);
+        if self.open_new_window {
+            let n = self.router_tabs.len();
+            self.router_tabs.push(RouterTab {
+                name: self.login_host.clone(),
+                host: self.login_host.clone(),
+                color: TAB_COLORS[n % TAB_COLORS.len()],
+            });
+            self.active_tab = n;
+        } else if let Some(tab) = self.router_tabs.get_mut(self.active_tab) {
+            tab.name = self.login_host.clone();
+            tab.host = self.login_host.clone();
+        }
+        self.connect_mock();
+        if !self.keep_password {
+            self.login_password.clear();
+        }
+        self.goto_main(ctx);
+    }
+
+    fn shortcuts_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("Pengaturan Shortcut").open(&mut open).show(ctx, |ui| {
+            ui.label("Ubah kombinasi lalu klik Simpan. Format: Ctrl+Shift+K, F5, Ctrl+Tab.");
+            let mut changed = false;
+            for (label, value) in self.keymap.rows() {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(190.0, 20.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| { ui.label(label); });
+                    if ui.text_edit_singleline(value).changed() { changed = true; }
+                });
+            }
+            if ui.button("Simpan shortcut").clicked() || changed {
+                self.keymap.save();
+            }
+            if ui.button("Reset bawaan").clicked() {
+                self.keymap = Keymap::default();
+                self.keymap.save();
+            }
+        });
+        self.show_shortcuts = open;
     }
 
     fn gallery_ui(&mut self, ctx: &egui::Context) {
@@ -713,7 +1449,7 @@ impl App {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Galeri Widget Field — 75 Tipe Inventaris SMI WinBox");
-                if ui.button(if self.dark_mode { "☀ Terang" } else { "☾ Gelap" }).clicked() {
+                if ui.button(if self.dark_mode { "Terang" } else { "Gelap" }).clicked() {
                     self.toggle_theme();
                 }
                 if ui.button("Ke aplikasi").clicked() {
@@ -847,11 +1583,15 @@ impl App {
         let km = self.keymap.clone();
         if combo_matches(ctx, &km.menu_search) { self.palette_open = true; self.palette_query.clear(); }
         if combo_matches(ctx, &km.new_connection) || combo_matches(ctx, &km.quick_connect) {
-            self.status = "Koneksi baru: isi host di panel Login Router lalu Connect.".into();
+            self.goto_loader(ctx);
         }
         if combo_matches(ctx, &km.close_window) {
-            self.selected_form = 0;
-            self.status = "Form ditutup.".into();
+            if self.show_terminal {
+                self.show_terminal = false;
+            } else {
+                self.children.pop();
+            }
+            self.status = "Jendela anak ditutup.".into();
         }
         if combo_matches(ctx, &km.next_tab) && !self.router_tabs.is_empty() {
             self.active_tab = (self.active_tab + 1) % self.router_tabs.len();
@@ -878,10 +1618,10 @@ impl App {
         }
         if combo_matches(ctx, &km.settings) { self.show_shortcuts = !self.show_shortcuts; }
         if combo_matches(ctx, &km.terminal) {
-            self.status = "Terminal ada di panel kanan bawah.".into();
+            self.show_terminal = true;
         }
         if combo_matches(ctx, &km.address_book) {
-            self.status = "Address book ada di panel kanan.".into();
+            self.goto_loader(ctx);
         }
     }
 
@@ -939,13 +1679,8 @@ impl App {
             .map(|a| a.to_vec())
             .unwrap_or_default();
 
-        ui.label(
-            egui::RichText::new(format!(
-                "Engine form '{}' — data mock lokal (belum router nyata)",
-                form.ty
-            ))
-            .strong(),
-        );
+        // Tanpa heading clutter: judul ada di titlebar jendela anak,
+        // label mock jujur ada di status bar bawah.
         if self.safe_mode.is_on() {
             ui.label(
                 egui::RichText::new(format!(
@@ -974,7 +1709,7 @@ impl App {
             "map" => {
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(form.can_add(), egui::Button::new("＋ Tambah"))
+                        .add_enabled(form.can_add(), egui::Button::new("+ Add"))
                         .clicked()
                     {
                         let defaults = interfaces::defaults_map(&form.fields);
@@ -992,7 +1727,7 @@ impl App {
                         }
                     }
                     if ui
-                        .add_enabled(has_sel && form.can_remove(), egui::Button::new("Hapus"))
+                        .add_enabled(has_sel && form.can_remove(), egui::Button::new("− Remove"))
                         .clicked()
                     {
                         if let Some(id) = rt.selected_row {
@@ -1035,7 +1770,7 @@ impl App {
                         }
                     }
                     if ui
-                        .add_enabled(has_sel && form.can_edit_rows(), egui::Button::new("↑ Move"))
+                        .add_enabled(has_sel && form.can_edit_rows(), egui::Button::new("^ Move"))
                         .clicked()
                     {
                         if let Some(id) = rt.selected_row {
@@ -1049,7 +1784,7 @@ impl App {
                         }
                     }
                     if ui
-                        .add_enabled(has_sel && form.can_edit_rows(), egui::Button::new("↓ Move"))
+                        .add_enabled(has_sel && form.can_edit_rows(), egui::Button::new("v Move"))
                         .clicked()
                     {
                         if let Some(id) = rt.selected_row {
@@ -1086,10 +1821,10 @@ impl App {
                     ui.weak("Form read-only descriptor: baris hanya ditampilkan (mock).");
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Comment baris terpilih:");
+                    ui.label("Comment:");
                     ui.text_edit_singleline(&mut self.comment_draft);
                     if ui
-                        .add_enabled(form.can_edit_rows(), egui::Button::new("Simpan comment"))
+                        .add_enabled(form.can_edit_rows(), egui::Button::new("Set"))
                         .clicked()
                     {
                         if let Some(id) = rt.selected_row {
@@ -1104,42 +1839,109 @@ impl App {
                         }
                     }
                 });
-                let cols: Vec<&Field> = form.fields.iter().take(5).collect();
+                // Tabel grid rapat WinBox: header abu, baris
+                // selang-seling, seleksi biru sepenuh baris.
+                let cols: Vec<&Field> = form.fields.iter()
+                    .filter(|f| !f.nonpublic).take(6).collect();
+                let total_w = ui.available_width();
+                let ncols = cols.len() + 2; // # + field + Comment
+                let first_w = 44.0;
+                let rest_w = ((total_w - first_w) / (ncols - 1) as f32).max(70.0);
+                let dark = self.dark_mode;
+                let header_fill = if dark { egui::Color32::from_rgb(48,48,52) }
+                    else { egui::Color32::from_rgb(237,237,237) };
+                let border = if dark { egui::Color32::from_rgb(80,80,84) }
+                    else { egui::Color32::from_rgb(200,200,200) };
+                let (hrect, _) = ui.allocate_exact_size(
+                    egui::vec2(total_w, 20.0), egui::Sense::hover());
+                {
+                    let p = ui.painter_at(hrect);
+                    p.rect_filled(hrect, 0.0, header_fill);
+                    p.rect_stroke(hrect, 0.0, egui::Stroke::new(0.8_f32, border));
+                    let mut headers = vec!["#".to_string()];
+                    headers.extend(cols.iter().map(|f| f.name.clone()));
+                    headers.push("Comment".into());
+                    let mut x = hrect.left();
+                    for (i, h) in headers.iter().enumerate() {
+                        let w = if i == 0 { first_w } else { rest_w };
+                        p.text(egui::pos2(x + 4.0, hrect.center().y),
+                            egui::Align2::LEFT_CENTER, h,
+                            egui::FontId::proportional(12.0), ui.visuals().text_color());
+                        if i > 0 {
+                            p.line_segment(
+                                [egui::pos2(x, hrect.top()), egui::pos2(x, hrect.bottom())],
+                                egui::Stroke::new(0.8_f32, border));
+                        }
+                        x += w;
+                    }
+                }
+                let mut picked: Option<(u64, String)> = None;
+                let mut edit_row: Option<u64> = None;
+                egui::Frame::none()
+                    .fill(if dark { egui::Color32::from_rgb(37,37,40) } else { egui::Color32::WHITE })
+                    .stroke(egui::Stroke::new(0.8_f32, border))
+                    .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("map-rows")
-                    .max_height(170.0)
+                    .max_height(420.0)
+                    .min_scrolled_height(300.0)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        egui::Grid::new("map-grid").striped(true).show(ui, |ui| {
-                            ui.strong("#");
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (ri, row) in rt.store.rows.clone().iter().enumerate() {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(total_w, 19.0), egui::Sense::click());
+                            let selected = rt.selected_row == Some(row.id);
+                            let p = ui.painter_at(rect);
+                            let fill = if selected {
+                                egui::Color32::from_rgb(0, 120, 215)
+                            } else if ri % 2 == 1 {
+                                if dark { egui::Color32::from_rgb(42,42,45) }
+                                else { egui::Color32::from_rgb(247,247,247) }
+                            } else if dark { egui::Color32::from_rgb(37,37,40) }
+                            else { egui::Color32::WHITE };
+                            p.rect_filled(rect, 0.0, fill);
+                            let fg = if selected { egui::Color32::WHITE }
+                                else if row.disabled {
+                                    egui::Color32::from_rgb(140,140,140)
+                                } else { ui.visuals().text_color() };
+                            let mut cells = vec![row.id.to_string()];
                             for f in &cols {
-                                ui.strong(&f.name);
+                                let v = row.values.get(&f.id).cloned().unwrap_or_default();
+                                cells.push(field::display(&f.spec, &v));
                             }
-                            ui.strong("Comment");
-                            ui.end_row();
-                            for row in rt.store.rows.clone() {
-                                let label = if row.disabled {
-                                    format!("{} (disabled)", row.id)
-                                } else {
-                                    row.id.to_string()
-                                };
-                                if ui
-                                    .selectable_label(rt.selected_row == Some(row.id), label)
-                                    .clicked()
-                                {
-                                    rt.selected_row = Some(row.id);
-                                    self.comment_draft = row.comment.clone();
-                                }
-                                for f in &cols {
-                                    let v = row.values.get(&f.id).cloned().unwrap_or_default();
-                                    ui.label(field::display(&f.spec, &v));
-                                }
-                                ui.label(&row.comment);
-                                ui.end_row();
+                            cells.push(row.comment.clone());
+                            let mut x = rect.left();
+                            for (i, cell) in cells.iter().enumerate() {
+                                let w = if i == 0 { first_w } else { rest_w };
+                                p.text(egui::pos2(x + 4.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER, cell,
+                                    egui::FontId::proportional(12.0), fg);
+                                x += w;
                             }
-                        });
+                            if resp.double_clicked() {
+                                edit_row = Some(row.id);
+                                picked = Some((row.id, row.comment.clone()));
+                            } else if resp.clicked() {
+                                picked = Some((row.id, row.comment.clone()));
+                            }
+                        }
+                        if rt.store.rows.is_empty() {
+                            ui.weak("Tidak ada baris (mock).");
+                        }
                     });
-                if let Some(last) = rt.store.audit.last() {
-                    ui.weak(format!("Audit mock: {last}"));
+                    });
+                if let Some((id, comment)) = picked {
+                    rt.selected_row = Some(id);
+                    self.comment_draft = comment;
+                }
+                if let Some(id) = edit_row {
+                    if form.can_edit_rows() {
+                        if let Some(row) = rt.store.rows.iter()
+                            .find(|r| r.id == id).cloned() {
+                            rt.dialog = Some(engine::EditDialog::edit(&row));
+                        }
+                    }
                 }
             }
             "item" => {
@@ -1536,71 +2338,76 @@ impl App {
             }
         }
 
-        // Dialog edit map (apply/cancel).
+        // Dialog edit map floating bertab (apply/cancel), seperti
+        // dialog WinBox: tab dari descriptor, OK/Cancel/Apply.
         if let Some(mut dialog) = rt.dialog.take() {
+            for f in form.fields.iter() {
+                let v = dialog.draft.entry(f.id.clone())
+                    .or_insert_with(|| f.spec.default_canonical()).clone();
+                self.values.insert(format!("dialog:{}", f.id), v);
+            }
             let mut open = true;
             let mut apply = false;
             let mut cancel = false;
-            egui::Window::new(match dialog.mode {
-                engine::DialogMode::Add => "Tambah baris (mock)".to_string(),
-                engine::DialogMode::Edit(id) => format!("Edit baris #{id} (mock)"),
-            })
-            .open(&mut open)
-            .show(ui.ctx(), |ui| {
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                    for f in form.fields.iter().filter(|f| !f.nonpublic) {
-                        ui.horizontal(|ui| {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(180.0, 20.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add(egui::Label::new(&f.name).truncate());
-                                },
-                            );
-                            let canon = dialog
-                                .draft
-                                .entry(f.id.clone())
-                                .or_insert_with(|| f.spec.default_canonical());
-                            let state = self
-                                .field_states
-                                .entry(format!("dialog:{}", f.id))
-                                .or_default();
-                            field::field_widget(
-                                ui,
-                                &format!("dialog:{}", f.id),
-                                &f.spec,
-                                canon,
-                                state,
-                                f.read_only,
-                                280.0,
-                            );
+            let title = match dialog.mode {
+                engine::DialogMode::Add => format!("New {} (mock)", form.title),
+                engine::DialogMode::Edit(id) => format!("{} #{} (mock)", form.title, id),
+            };
+            egui::Window::new(title)
+                .id(egui::Id::new(("edit-dialog", &runtime_key)))
+                .open(&mut open)
+                .default_width(560.0)
+                .show(ui.ctx(), |ui| {
+                    let mut rctx = cond::RenderCtx {
+                        values: &mut self.values,
+                        states: &mut self.field_states,
+                        caps: &caps,
+                        key_prefix: "dialog:".into(),
+                        name_values: name_values.clone(),
+                        read_only: false,
+                        makero_conds: makero_conds.clone(),
+                        aliases: aliases.clone(),
+                        action: &mut cond_action,
+                    };
+                    egui::ScrollArea::vertical().id_salt("dialog-fields")
+                        .max_height(440.0).show(ui, |ui| {
+                            cond::render_tabbed(ui, &mut rctx, &mut self.cond_state,
+                                &nodes, &conds, &format!("dialog:{runtime_key}"));
                         });
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Comment");
-                    ui.text_edit_singleline(&mut dialog.comment);
-                    ui.checkbox(&mut dialog.disabled, "Disabled");
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Apply (mock)").clicked() {
-                        apply = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Comment");
+                        ui.add_sized([220.0, 21.0],
+                            egui::TextEdit::singleline(&mut dialog.comment));
+                        ui.checkbox(&mut dialog.disabled, "Disabled");
+                    });
+                    ui.horizontal(|ui| {
+                        let spacer = (ui.available_width() - 230.0).max(0.0);
+                        ui.add_space(spacer);
+                        if ui.add_sized([70.0, 23.0], egui::Button::new("OK")).clicked() {
+                            apply = true;
+                        }
+                        if ui.add_sized([70.0, 23.0], egui::Button::new("Cancel")).clicked() {
+                            cancel = true;
+                        }
+                        if ui.add_sized([70.0, 23.0], egui::Button::new("Apply")).clicked() {
+                            apply = true;
+                        }
+                    });
                     if dialog.dirty() {
                         ui.weak("ada perubahan belum diterapkan");
                     }
                 });
-            });
+            for f in form.fields.iter() {
+                if let Some(v) = self.values.get(&format!("dialog:{}", f.id)) {
+                    dialog.draft.insert(f.id.clone(), v.clone());
+                }
+            }
             if apply {
                 let result =
                     self.safe_mode
                         .dialog_apply(dialog, &runtime_key, &mut rt.store, &mut rt.item);
                 if let Some(outcome) = self.report_submit("Baris dialog", result) {
-                    // Baris tertahan belum ada di grid; seleksi hanya
-                    // untuk id asli hasil terapkan langsung.
                     if let safe_mode::SubmitOutcome::Applied { id: Some(id) } = outcome {
                         rt.selected_row = Some(id);
                     }
@@ -1804,6 +2611,8 @@ impl App {
                             self.session.last_host = self.login_host.clone();
                             save_session(&self.session);
                             self.connect_mock();
+                            self.show_neighbors = false;
+                            self.goto_main(ctx);
                         }
                         if ui
                             .add_enabled(n.mac.is_some(), egui::Button::new("Connect MAC (mock/offline)"))
@@ -1833,6 +2642,9 @@ impl App {
                                     port: 8291,
                                     user: "admin".into(),
                                     note: saved.note.clone(),
+                                    session: String::new(),
+                                    group_name: String::new(),
+                                    romon: String::new(),
                                     password_enc: None,
                                 });
                                 self.save_entries();
@@ -1865,25 +2677,7 @@ impl App {
         self.handle_shortcuts(ctx);
         self.neighbor_ui(ctx);
         if self.show_shortcuts {
-            let mut open = true;
-            egui::Window::new("Pengaturan Shortcut").open(&mut open).show(ctx, |ui| {
-                ui.label("Ubah kombinasi lalu klik Simpan. Format: Ctrl+Shift+K, F5, Ctrl+Tab.");
-                let mut changed = false;
-                for (label, value) in self.keymap.rows() {
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        if ui.text_edit_singleline(value).changed() { changed = true; }
-                    });
-                }
-                if ui.button("Simpan shortcut").clicked() || changed {
-                    self.keymap.save();
-                }
-                if ui.button("Reset bawaan WinBox 4 + SMI").clicked() {
-                    self.keymap = Keymap::default();
-                    self.keymap.save();
-                }
-            });
-            self.show_shortcuts = open;
+            self.shortcuts_window(ctx);
         }
         if self.conn.tick() {
             self.conn.state = ConnState::ConnectedMock;
@@ -1910,19 +2704,22 @@ impl App {
                     let mut jump: Option<usize> = None;
                     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                         for (i, m) in self.menus.iter().enumerate() {
-                            let label = format!("{} > {}", m.group, m.name);
+                            let label = if m.group.is_empty() { m.name.clone() }
+                                else { format!("{} > {}", m.group, m.name) };
                             if q.is_empty() || label.to_lowercase().contains(&q) {
                                 if ui.selectable_label(false, label).clicked() { jump = Some(i); }
                             }
                         }
-                        for (label, act) in [("Aksi: Safe Mode toggle", 1), ("Aksi: Reconnect", 2), ("Aksi: Grafik traffic", 3), ("Aksi: Pengaturan shortcut", 4)] {
+                        for (label, act) in [("Aksi: Safe Mode toggle", 1), ("Aksi: Reconnect", 2), ("Aksi: Grafik traffic", 3), ("Aksi: Pengaturan shortcut", 4), ("Aksi: New Terminal", 5), ("Aksi: Addresses (loader)", 6)] {
                             if q.is_empty() || label.to_lowercase().contains(&q) {
                                 if ui.selectable_label(false, label).clicked() {
                                     match act {
                                         1 => self.toggle_safe_mode(),
                                         2 => self.session_dropped(),
                                         3 => self.show_graph = true,
-                                        _ => self.show_shortcuts = true,
+                                        4 => self.show_shortcuts = true,
+                                        5 => self.show_terminal = true,
+                                        _ => self.goto_loader(ctx),
                                     }
                                     self.palette_open = false;
                                 }
@@ -1930,550 +2727,668 @@ impl App {
                         }
                     });
                     if let Some(i) = jump {
-                        self.selected_menu = i;
-                        self.selected_form = 0;
+                        self.open_child(i, 0);
                         self.palette_open = false;
                     }
                 });
             self.palette_open = open && self.palette_open;
         }
-        egui::TopBottomPanel::top("routertabs").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let mut switch: Option<usize> = None;
-                let mut close: Option<usize> = None;
-                for (i, tab) in self.router_tabs.iter().enumerate() {
-                    let c = egui::Color32::from_rgb(tab.color[0], tab.color[1], tab.color[2]);
-                    ui.colored_label(c, "●");
-                    if ui.selectable_label(i == self.active_tab, &tab.name).clicked() { switch = Some(i); }
-                    if self.router_tabs.len() > 1 && ui.small_button("×").clicked() { close = Some(i); }
-                }
-                if ui.button("+ Router").clicked() {
-                    let n = self.router_tabs.len();
-                    self.router_tabs.push(RouterTab {
-                        name: format!("Router {}", n + 1),
-                        host: String::new(),
-                        color: TAB_COLORS[n % TAB_COLORS.len()],
-                    });
-                    self.active_tab = n;
-                }
-                if ui.button(if self.show_graph { "Sembunyikan Grafik" } else { "Grafik" }).clicked() {
-                    self.show_graph = !self.show_graph;
-                }
-                if ui.button("Neighbors").clicked() {
-                    self.show_neighbors = !self.show_neighbors;
-                }
-                if let Some(i) = switch {
-                    self.active_tab = i;
-                    self.login_host = self.router_tabs[i].host.clone();
-                }
-                if let Some(i) = close {
-                    self.router_tabs.remove(i);
-                    self.active_tab = self.active_tab.min(self.router_tabs.len() - 1);
-                }
-            });
-        });
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("SMI WinBox").strong().size(18.0));
-                ui.label("settingmikrotikindonesia.com");
-                ui.separator();
-                ui.label(format!("Status: {:?}", self.conn.state));
-                ui.label(&self.descriptor_src);
-                if ui.button("Shortcut (Ctrl+,)").clicked() { self.show_shortcuts = true; }
-                // Indikator Safe Mode mencolok + tombol toggle.
-                let fill = match self.safe_mode.state() {
-                    safe_mode::SafeModeState::Off => egui::Color32::from_rgb(75, 85, 99),
-                    safe_mode::SafeModeState::On => egui::Color32::from_rgb(185, 28, 28),
-                    safe_mode::SafeModeState::PendingCommit { .. } => {
-                        egui::Color32::from_rgb(194, 65, 12)
-                    }
-                    safe_mode::SafeModeState::RolledBack { .. } => {
-                        egui::Color32::from_rgb(109, 40, 217)
-                    }
-                };
-                let badge = if self.safe_mode.is_on() {
-                    format!(
-                        "⚠ {} — {} tertahan",
-                        self.safe_mode.state().label().to_uppercase(),
-                        self.safe_mode.queued_len()
-                    )
-                } else if matches!(self.safe_mode.state(), safe_mode::SafeModeState::Off) {
-                    self.safe_mode.state().label()
-                } else {
-                    format!("⚠ {}", self.safe_mode.state().label().to_uppercase())
-                };
-                if ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new(badge).strong().color(egui::Color32::WHITE),
-                        )
-                        .fill(fill),
-                    )
-                    .on_hover_text(format!(
-                        "Toggle Safe Mode ({}) — ON menahan CRUD, lepas = commit, putus sesi = rollback (mock/offline)",
-                        self.keymap.safe_mode
-                    ))
-                    .clicked()
-                {
-                    self.toggle_safe_mode();
-                }
-                if ui.button(if self.dark_mode { "☀ Terang" } else { "☾ Gelap" }).clicked() {
-                    self.toggle_theme();
-                }
-                if ui.button("Chat WhatsApp").clicked() {
-                    let _ = open::that(WA_URL);
-                }
-            });
-            ui.label(&self.status);
-        });
 
-        // Banner Safe Mode selebar jendela selama ON/commit/rollback.
-        if !matches!(self.safe_mode.state(), safe_mode::SafeModeState::Off) {
-            egui::TopBottomPanel::top("safe-mode-banner").show(ctx, |ui| {
-                let fill = match self.safe_mode.state() {
-                    safe_mode::SafeModeState::On => egui::Color32::from_rgb(185, 28, 28),
-                    safe_mode::SafeModeState::PendingCommit { .. } => {
-                        egui::Color32::from_rgb(194, 65, 12)
+        // Toolbar atas ramping ala WinBox 3
+        egui::TopBottomPanel::top("toolbar")
+            .exact_height(30.0)
+            .frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill)
+                .inner_margin(egui::Margin::symmetric(4.0, 3.0)))
+            .show(ctx, |ui| {
+                ui.visuals_mut().widgets.inactive.bg_fill = ui.visuals().panel_fill;
+                ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                ui.horizontal(|ui| {
+                    if ui.button("Addresses").on_hover_text("Kembali ke loader/address book").clicked() {
+                        self.goto_loader(ctx);
                     }
-                    _ => egui::Color32::from_rgb(109, 40, 217),
-                };
-                egui::Frame::none()
-                    .fill(fill)
-                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let text = match self.safe_mode.state() {
-                                safe_mode::SafeModeState::On => format!(
-                                    "⚠ SAFE MODE ON (mock/offline) — {} perubahan CRUD tertahan di antrean, BELUM diterapkan. Lepas = commit ke engine mock, putus sesi = rollback.",
-                                    self.safe_mode.queued_len()
-                                ),
-                                safe_mode::SafeModeState::PendingCommit { queued } => {
-                                    format!("⚠ SAFE MODE COMMIT — menerapkan {queued} perubahan ke engine mock…")
-                                }
-                                safe_mode::SafeModeState::RolledBack { discarded } => format!(
-                                    "⚠ SAFE MODE ROLLBACK — sesi putus, {discarded} perubahan tertahan dibuang; store mock tidak berubah."
-                                ),
-                                safe_mode::SafeModeState::Off => String::new(),
-                            };
-                            ui.label(
-                                egui::RichText::new(text)
-                                    .strong()
-                                    .color(egui::Color32::WHITE),
-                            );
-                            if self.safe_mode.is_on()
-                                && ui
-                                    .button(format!(
-                                        "Lepas Safe Mode (commit {})",
-                                        self.safe_mode.queued_len()
-                                    ))
-                                    .clicked()
-                            {
-                                self.toggle_safe_mode();
-                            }
-                            if matches!(
-                                self.safe_mode.state(),
-                                safe_mode::SafeModeState::RolledBack { .. }
-                            ) && ui.button("Tutup pemberitahuan").clicked()
-                            {
-                                self.safe_mode.acknowledge_rollback();
-                            }
-                        });
-                        let labels = self.safe_mode.queue_labels();
-                        if !labels.is_empty() {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Antrean{}: {}",
-                                    self.safe_mode
-                                        .scope()
-                                        .map(|s| format!(" ({s})"))
-                                        .unwrap_or_default(),
-                                    labels
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, l)| format!("{}. {l}", i + 1))
-                                        .collect::<Vec<_>>()
-                                        .join("  •  ")
-                                ))
-                                .color(egui::Color32::WHITE),
-                            );
-                        }
-                    });
+                    if ui.button("New Terminal").clicked() {
+                        self.show_terminal = true;
+                    }
+                    if ui.button("Neighbors").clicked() {
+                        self.show_neighbors = !self.show_neighbors;
+                    }
+                    if ui.button("Grafik").clicked() {
+                        self.show_graph = !self.show_graph;
+                    }
+                    // Tab multi-router ringkas
+                    ui.separator();
+                    let mut switch: Option<usize> = None;
+                    let mut close: Option<usize> = None;
+                    for (i, tab) in self.router_tabs.iter().enumerate() {
+                        let c = egui::Color32::from_rgb(tab.color[0], tab.color[1], tab.color[2]);
+                        ui.colored_label(c, "●");
+                        if ui.selectable_label(i == self.active_tab, &tab.name).clicked() { switch = Some(i); }
+                        if self.router_tabs.len() > 1 && ui.small_button("×").clicked() { close = Some(i); }
+                    }
+                    if ui.small_button("+").on_hover_text("Router baru (loader)").clicked() {
+                        self.goto_loader(ctx);
+                    }
+                    if let Some(i) = switch {
+                        self.active_tab = i;
+                        self.login_host = self.router_tabs[i].host.clone();
+                    }
+                    if let Some(i) = close {
+                        self.router_tabs.remove(i);
+                        self.active_tab = self.active_tab.min(self.router_tabs.len() - 1);
+                    }
+                    // Kanan: Safe Mode + tema + WA
+                    let right_w = 300.0;
+                    let spacer = (ui.available_width() - right_w).max(0.0);
+                    ui.add_space(spacer);
+                    let fill = match self.safe_mode.state() {
+                        safe_mode::SafeModeState::Off =>
+                            if self.dark_mode { egui::Color32::from_rgb(70,70,74) }
+                            else { egui::Color32::from_rgb(225,225,225) },
+                        safe_mode::SafeModeState::On => egui::Color32::from_rgb(185, 28, 28),
+                        safe_mode::SafeModeState::PendingCommit { .. } =>
+                            egui::Color32::from_rgb(194, 65, 12),
+                        safe_mode::SafeModeState::RolledBack { .. } =>
+                            egui::Color32::from_rgb(109, 40, 217),
+                    };
+                    let fg = if self.safe_mode.is_on() || self.dark_mode {
+                        egui::Color32::WHITE
+                    } else { egui::Color32::from_rgb(30,30,30) };
+                    let badge = if self.safe_mode.is_on() {
+                        format!("Safe Mode ON — {} tertahan", self.safe_mode.queued_len())
+                    } else {
+                        "Safe Mode".to_string()
+                    };
+                    if ui.add(egui::Button::new(egui::RichText::new(badge).color(fg)).fill(fill))
+                        .on_hover_text(format!(
+                            "Toggle Safe Mode ({}) — ON menahan CRUD, lepas = commit, putus = rollback (mock)",
+                            self.keymap.safe_mode))
+                        .clicked() {
+                        self.toggle_safe_mode();
+                    }
+                    if ui.button(if self.dark_mode { "Light" } else { "Dark" })
+                        .on_hover_text("Mode terang/gelap").clicked() {
+                        self.toggle_theme();
+                    }
+                    if ui.button("WhatsApp").on_hover_text("Order jasa setting MikroTik").clicked() {
+                        let _ = open::that(WA_URL);
+                    }
+                });
             });
+
+        // Banner Safe Mode ramping selama ON/commit/rollback
+        if !matches!(self.safe_mode.state(), safe_mode::SafeModeState::Off) {
+            egui::TopBottomPanel::top("safe-mode-banner")
+                .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(8.0, 3.0)))
+                .show(ctx, |ui| {
+                    let fill = match self.safe_mode.state() {
+                        safe_mode::SafeModeState::On => egui::Color32::from_rgb(185, 28, 28),
+                        safe_mode::SafeModeState::PendingCommit { .. } =>
+                            egui::Color32::from_rgb(194, 65, 12),
+                        _ => egui::Color32::from_rgb(109, 40, 217),
+                    };
+                    egui::Frame::none().fill(fill)
+                        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let text = match self.safe_mode.state() {
+                                    safe_mode::SafeModeState::On => format!(
+                                        "SAFE MODE ON (mock) — {} perubahan tertahan: {}. Lepas = commit, putus = rollback.",
+                                        self.safe_mode.queued_len(),
+                                        self.safe_mode.queue_labels().join("  •  ")),
+                                    safe_mode::SafeModeState::PendingCommit { queued } =>
+                                        format!("SAFE MODE COMMIT — menerapkan {queued} perubahan ke engine mock…"),
+                                    safe_mode::SafeModeState::RolledBack { discarded } => format!(
+                                        "SAFE MODE ROLLBACK — {discarded} perubahan tertahan dibuang; store mock tidak berubah."),
+                                    safe_mode::SafeModeState::Off => String::new(),
+                                };
+                                ui.label(egui::RichText::new(text).strong()
+                                    .color(egui::Color32::WHITE));
+                                if self.safe_mode.is_on()
+                                    && ui.button(format!("Lepas (commit {})", self.safe_mode.queued_len())).clicked() {
+                                    self.toggle_safe_mode();
+                                }
+                                if matches!(self.safe_mode.state(),
+                                    safe_mode::SafeModeState::RolledBack { .. })
+                                    && ui.button("Tutup").clicked() {
+                                    self.safe_mode.acknowledge_rollback();
+                                }
+                            });
+                        });
+                });
         }
 
-        egui::SidePanel::left("menus").default_width(205.0).show(ctx, |ui| {
-            ui.label(egui::RichText::new("Menu").strong().size(13.0));
-            let search_resp = ui.text_edit_singleline(&mut self.search);
-            if self.focus_search { search_resp.request_focus(); self.focus_search = false; }
-            let search = self.search.to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let mut last_group = String::new();
-                for (i, menu) in self.menus.iter().enumerate() {
-                    // Menu nonpublic (Port Mapping/LTE eSIM): dibuka
-                    // contextmenu/owner, bukan pohon utama.
-                    if !menu.tree_visible(i == self.selected_menu) {
-                        continue;
-                    }
-                    if !search.is_empty()
-                        && !format!("{} {}", menu.group, menu.name).to_lowercase().contains(&search)
-                    {
-                        continue;
-                    }
-                    if menu.group != last_group {
-                        let icon = match menu.group.as_str() {
-                            "IP" => "🌐", "IPv6" => "🌍", "System" => "⚙", "Tools" => "🔧",
-                            "Routing" => "🧭", "Switch" => "🔀", "Wireless" => "📶",
-                            "Dude" => "🗺", "IoT" => "📡", "MPLS" => "🏷", _ => "▸",
-                        };
-                        ui.label(egui::RichText::new(format!("{icon} {}", if menu.group.is_empty() { "Utama" } else { &menu.group })).strong());
-                        last_group = menu.group.clone();
-                    }
-                    if ui.selectable_label(i == self.selected_menu, format!("    {}", menu.name)).clicked() {
-                        self.selected_menu = i;
-                        self.selected_form = 0;
-                        self.session.selected_menu = format!("{}>{}", menu.group, menu.name);
-                        save_session(&self.session);
-                    }
-                }
-            });
-        });
-
-        egui::SidePanel::right("addr").default_width(262.0).show(ctx, |ui| {
-            ui.heading("Login Router");
-            ui.label("Host / IP");
-            ui.text_edit_singleline(&mut self.login_host);
-            ui.label("User");
-            ui.text_edit_singleline(&mut self.login_user);
-            ui.label("Password");
-            ui.add(egui::TextEdit::singleline(&mut self.login_password).password(true));
-            if ui.button("Connect mock lokal (engine M2, bukan router)").clicked() {
-                self.session.last_host = self.login_host.clone();
-                save_session(&self.session);
-                self.connect_mock();
-                self.login_password.clear();
-            }
-            ui.weak("Login router nyata menunggu kredensial/target uji; host di atas belum dihubungi.");
-            if ui.button("Simulasikan putus (uji auto-reconnect + rollback Safe Mode)").clicked() {
-                self.session_dropped();
-            }
-            ui.separator();
-            ui.heading("Address Book");
-            let mut remove = None;
-            for (i, e) in self.entries.iter().enumerate() {
+        // Status bar bawah: status + label mock jujur + descriptor
+        egui::TopBottomPanel::bottom("statusbar")
+            .exact_height(22.0)
+            .frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill)
+                .inner_margin(egui::Margin::symmetric(6.0, 2.0)))
+            .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button(format!("{} ({}:{})", e.name, e.host, e.port)).clicked() {
-                        self.login_host = e.host.clone();
-                        self.login_user = e.user.clone();
-                        if let Some(enc) = &e.password_enc {
-                            self.login_password = decrypt_password(enc).unwrap_or_default();
-                        }
-                    }
-                    if ui.small_button("hapus").clicked() {
-                        remove = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                self.entries.remove(i);
-                self.save_entries();
-            }
-            ui.separator();
-            ui.label("Tambah alamat");
-            ui.horizontal(|ui| {
-                ui.label("Nama");
-                ui.text_edit_singleline(&mut self.form.name);
-            });
-            ui.horizontal(|ui| {
-                ui.label("Host");
-                ui.text_edit_singleline(&mut self.form.host);
-            });
-            ui.horizontal(|ui| {
-                ui.label("User");
-                ui.text_edit_singleline(&mut self.form.user);
-            });
-            ui.horizontal(|ui| {
-                ui.label("Password");
-                ui.add(egui::TextEdit::singleline(&mut self.form_password).password(true));
-            });
-            ui.checkbox(&mut self.form_save_password, "Simpan password (terenkripsi lokal)");
-            if ui.button("Simpan alamat").clicked() && !self.form.host.is_empty() {
-                let mut e = self.form.clone();
-                if e.name.is_empty() {
-                    e.name = e.host.clone();
-                }
-                e.password_enc = if self.form_save_password && !self.form_password.is_empty() {
-                    Some(encrypt_password(&self.form_password))
-                } else {
-                    None
-                };
-                self.entries.push(e);
-                self.save_entries();
-                self.form = Entry { port: 8291, ..Default::default() };
-                self.form_password.clear();
-                self.form_save_password = false;
-            }
-            ui.separator();
-            ui.heading("Terminal");
-            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                for line in &self.terminal {
-                    ui.monospace(line);
-                }
-            });
-            ui.horizontal(|ui| {
-                let resp = ui.text_edit_singleline(&mut self.terminal_input);
-                if (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                    || ui.button("Kirim").clicked()
-                {
-                    let cmd = self.terminal_input.trim().to_string();
-                    if !cmd.is_empty() {
-                        self.terminal.push(format!("> {cmd}"));
-                        self.terminal.push(match cmd.as_str() {
-                            "help" => "perintah mock: help, version, quit".into(),
-                            "version" => "SMI WinBox Rust 0.1.0 (mock terminal)".into(),
-                            _ => format!("(mock) '{cmd}' akan dikirim via terminal M2 sesudah login CHR terbukti"),
-                        });
-                        self.terminal_input.clear();
-                    }
-                }
-            });
-        });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let Some(menu) = self.menus.get(self.selected_menu).cloned() else {
-                ui.label("Descriptor kosong.");
-                return;
-            };
-            ui.heading(format!("{} > {}", menu.group, menu.name));
-            ui.horizontal(|ui| {
-                for (i, form) in menu.forms.iter().enumerate() {
-                    // Form hide:1 = sub-form contextmenu, bukan tab
-                    // utama; tampil hanya bila sedang terpilih.
-                    if !form.tab_visible(i == self.selected_form) {
-                        continue;
-                    }
-                    let label = if form.hidden {
-                        format!("{} [{}] (sub-form)", form.title, form.ty)
-                    } else {
-                        format!("{} [{}]", form.title, form.ty)
+                    let conn = match &self.conn.state {
+                        ConnState::Offline => "Offline".to_string(),
+                        ConnState::Connecting => "Connecting…".to_string(),
+                        ConnState::ConnectedMock => "Connected (mock lokal)".to_string(),
+                        ConnState::Reconnecting { attempt } =>
+                            format!("Reconnecting #{attempt} (mock)"),
                     };
-                    if ui.selectable_label(i == self.selected_form, label).clicked() {
-                        self.selected_form = i;
-                    }
-                }
-            });
-            ui.separator();
-            let Some(form) = menu.forms.get(self.selected_form) else {
-                ui.label("Tidak ada form pada menu ini.");
-                return;
-            };
-            ui.label(format!(
-                "Form generik '{}' tipe {} — {} field dari descriptor (nol hardcode)",
-                form.title,
-                form.ty,
-                form.fields.len()
-            ));
-            let form_clone = form.clone();
-            let menu_clone = menu.clone();
-            self.engine_ui(ui, &menu_clone, &form_clone);
-            ui.separator();
-            ui.label(egui::RichText::new("Semua field descriptor").strong());
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.freeze_first_col, "Freeze kolom pertama");
-                ui.label("Geser tabel: dua jari trackpad / Shift+scroll / drag scrollbar. Seret batas header untuk lebar kolom (tersimpan per menu).");
-            });
-            // Shift+scroll mouse = scroll horizontal; trackpad dua jari
-            // mengirim delta horizontal yang ditangani ScrollArea::both.
-            let (shift, delta) = ui.input(|i| (i.modifiers.shift, i.smooth_scroll_delta));
-            if shift && delta.y != 0.0 {
-                self.table_scroll.x = (self.table_scroll.x - delta.y).max(0.0);
-            }
-            let menu_key = format!("{}>{}:{}", menu.group, menu.name, form.title);
-            let mut widths = *self.col_widths.entry(menu_key.clone()).or_insert([220.0, 130.0, 90.0, 240.0]);
-            let headers = ["Field", "Tipe", "ID", "Nilai"];
-            let render_row = |ui: &mut egui::Ui, cells: [&str; 4], widths: [f32; 4], freeze: bool| {
-                ui.horizontal(|ui| {
-                    for (i, cell) in cells.iter().enumerate() {
-                        if freeze && i == 0 { continue; }
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(widths[i], 20.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| { ui.label(*cell); },
-                        );
-                    }
+                    ui.label(conn);
+                    ui.separator();
+                    ui.label(egui::RichText::new(&self.status).size(11.5));
+                    let spacer = (ui.available_width() - 190.0).max(0.0);
+                    ui.add_space(spacer);
+                    ui.weak("mock — belum router nyata");
                 });
-            };
-            ui.horizontal(|ui| {
-                if self.freeze_first_col {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(widths[0], 22.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| { ui.strong(headers[0]); },
-                    );
-                }
-                // Header dengan handle seret untuk lebar kolom
-                for i in 0..4 {
-                    if self.freeze_first_col && i == 0 { continue; }
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(widths[i], 22.0), egui::Sense::drag());
-                    ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, headers[i],
-                        egui::FontId::proportional(14.0), ui.visuals().text_color());
-                    let handle = egui::Rect::from_min_max(
-                        egui::pos2(rect.right() - 4.0, rect.top()),
-                        egui::pos2(rect.right() + 4.0, rect.bottom()));
-                    let hresp = ui.interact(handle, ui.id().with(("colw", i)), egui::Sense::drag());
-                    if hresp.dragged() {
-                        widths[i] = (widths[i] + hresp.drag_delta().x).clamp(60.0, 600.0);
-                    }
-                    let _ = resp;
-                }
             });
-            if self.col_widths.get(&menu_key) != Some(&widths) {
-                self.col_widths.insert(menu_key.clone(), widths);
-                let dir = data_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                if let Ok(json) = serde_json::to_string(&self.col_widths) {
-                    let _ = std::fs::write(dir.join("table-layout.json"), json);
+
+        // Menu kiri vertikal ikon+label urutan WinBox 3
+        egui::SidePanel::left("menus")
+            .exact_width(172.0)
+            .resizable(false)
+            .frame(egui::Frame::none().fill(ctx.style().visuals.panel_fill)
+                .inner_margin(egui::Margin::symmetric(0.0, 2.0)))
+            .show(ctx, |ui| {
+                self.menu_tree_ui(ui);
+            });
+
+        // Area MDI
+        let mdi_fill = if self.dark_mode { egui::Color32::from_rgb(43,43,46) }
+            else { egui::Color32::from_rgb(217,217,217) };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(mdi_fill))
+            .show(ctx, |_ui| {});
+
+        // Jendela anak MDI bertitlebar
+        let children = self.children.clone();
+        let mut closed: Vec<usize> = Vec::new();
+        for (ci, child) in children.iter().enumerate() {
+            let Some(menu) = self.menus.get(child.menu).cloned() else { continue };
+            let form = menu.forms.get(child.form).cloned();
+            let title = match &form {
+                Some(f) if f.title != menu.name => {
+                    if menu.group.is_empty() { f.title.clone() }
+                    else { format!("{} > {}", menu.group, f.title) }
+                }
+                _ => if menu.group.is_empty() { menu.name.clone() }
+                     else { format!("{} > {}", menu.group, menu.name) },
+            };
+            let mut open = true;
+            let default_pos = egui::pos2(190.0 + (ci % 4) as f32 * 28.0,
+                                         48.0 + (ci % 4) as f32 * 28.0);
+            let screen = ctx.screen_rect();
+            egui::Window::new(title)
+                .id(egui::Id::new(("mdi", child.menu)))
+                .open(&mut open)
+                .collapsible(false)
+                .default_pos(default_pos)
+                .default_width((screen.width() - 200.0).clamp(560.0, 1500.0))
+                .default_height((screen.height() - 110.0).clamp(380.0, 900.0))
+                .min_width(480.0)
+                .min_height((screen.height() - 150.0).clamp(360.0, 860.0))
+                .show(ctx, |ui| {
+                    self.child_ui(ui, child.menu, child.form);
+                });
+            if !open { closed.push(child.menu); }
+        }
+        if !closed.is_empty() {
+            self.children.retain(|c| !closed.contains(&c.menu));
+        }
+        if self.show_terminal {
+            self.terminal_window(ctx);
+        }
+        if self.show_graph {
+            self.graph_window(ctx);
+        }
+    }
+
+    fn menu_tree_ui(&mut self, ui: &mut egui::Ui) {
+        let tree = winbox_tree(&self.menus);
+        let mut action: Option<MenuAction> = None;
+        egui::ScrollArea::vertical().id_salt("menu-tree").show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            for item in &tree {
+                match item {
+                    TreeItem::Leaf { label, menu } => {
+                        let selected = *menu == self.selected_menu;
+                        if menu_row(ui, label, selected, 0, false, false) {
+                            action = Some(MenuAction::Leaf(label.clone(), *menu));
+                        }
+                    }
+                    TreeItem::Group { label, menus } => {
+                        let expanded = self.expanded.contains(label);
+                        let selected = menus.contains(&self.selected_menu) && !expanded;
+                        if menu_row(ui, label, selected, 0, true, expanded) {
+                            action = Some(MenuAction::Group(label.clone()));
+                        }
+                        if expanded {
+                            for &mi in menus {
+                                let m = &self.menus[mi];
+                                if !m.tree_visible(mi == self.selected_menu) { continue; }
+                                let sel = mi == self.selected_menu;
+                                if menu_row(ui, &m.name, sel, 1, false, false) {
+                                    action = Some(MenuAction::Leaf(m.name.clone(), mi));
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            ui.horizontal_top(|ui| {
-                if self.freeze_first_col {
-                    // Kolom beku: layout vertikal eksplisit selebar widths[0],
-                    // scroll Y mengikuti tabel utama (mousepad/trackpad tetap).
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(widths[0], ui.available_height()),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            egui::ScrollArea::vertical().id_salt("frozen-col")
-                                .scroll_offset(egui::vec2(0.0, self.table_scroll.y))
-                                .show(ui, |ui| {
-                                    ui.set_min_width(widths[0]);
-                                    ui.set_max_width(widths[0]);
-                                    for f in &form.fields {
-                                        let rh = if f.spec.ty == "multilinestring" { 54.0 } else { 22.0 };
-                                        ui.allocate_ui_with_layout(egui::vec2(widths[0], rh),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| { ui.add(egui::Label::new(&f.name).truncate()); });
+        });
+        match action {
+            Some(MenuAction::Group(label)) => {
+                if !self.expanded.remove(&label) {
+                    self.expanded.insert(label);
+                }
+            }
+            Some(MenuAction::Leaf(label, menu)) => {
+                if label == "New Terminal" {
+                    self.show_terminal = true;
+                    if menu != usize::MAX { self.selected_menu = menu; }
+                } else if menu == usize::MAX {
+                    self.status = format!(
+                        "Menu '{label}' tidak ada di descriptor saat ini (mock/offline).");
+                } else {
+                    self.open_child(menu, 0);
+                    if label == "Make Supout.rif" {
+                        self.status =
+                            "Make Supout.rif: pembuatan file supout nyata menunggu login router (mock).".into();
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn child_ui(&mut self, ui: &mut egui::Ui, menu_idx: usize, form_idx: usize) {
+        let Some(menu) = self.menus.get(menu_idx).cloned() else {
+            ui.label("Descriptor kosong.");
+            return;
+        };
+        // Strip tab form (seperti tab di jendela anak WinBox)
+        let visible: Vec<usize> = menu.forms.iter().enumerate()
+            .filter(|(i, f)| f.tab_visible(*i == form_idx))
+            .map(|(i, _)| i).collect();
+        if visible.len() > 1 {
+            ui.spacing_mut().button_padding = egui::vec2(6.0, 1.5);
+            egui::ScrollArea::horizontal().id_salt(("form-tabs", menu_idx))
+                .max_height(28.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for &i in &visible {
+                    let f = &menu.forms[i];
+                    let sel = i == form_idx;
+                    let fill = if sel {
+                        if self.dark_mode { egui::Color32::from_rgb(55,55,58) }
+                        else { egui::Color32::WHITE }
+                    } else if self.dark_mode { egui::Color32::from_rgb(40,40,42) }
+                    else { egui::Color32::from_rgb(232,232,232) };
+                    if ui.add(egui::Button::new(&f.title).fill(fill)
+                        .stroke(egui::Stroke::new(0.8_f32, egui::Color32::from_rgb(160,160,160))))
+                        .clicked() {
+                        self.open_child(menu_idx, i);
+                    }
+                }
+            });
+                });
+            ui.add_space(2.0);
+        }
+        let Some(form) = menu.forms.get(form_idx).cloned() else {
+            ui.label("Tidak ada form pada menu ini.");
+            return;
+        };
+        self.selected_menu = menu_idx;
+        self.selected_form = form_idx;
+        self.engine_ui(ui, &menu, &form);
+        ui.separator();
+        egui::CollapsingHeader::new(format!(
+            "Semua field descriptor ({} field, tipe {})", form.fields.len(), form.ty))
+            .id_salt(("fields", menu_idx, form_idx))
+            .show(ui, |ui| {
+                self.field_table_ui(ui, &menu, &form);
+            });
+        if !self.warnings.is_empty() {
+            ui.weak(format!(
+                "Parser toleran: {} tipe asing ditampilkan generik/di-skip.",
+                self.warnings.len()));
+        }
+    }
+
+    fn field_table_ui(&mut self, ui: &mut egui::Ui, menu: &Menu, form: &Form) {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.freeze_first_col, "Freeze kolom pertama");
+            ui.weak("Geser: dua jari trackpad / Shift+scroll. Seret batas header = lebar kolom (tersimpan).");
+        });
+        let (shift, delta) = ui.input(|i| (i.modifiers.shift, i.smooth_scroll_delta));
+        if shift && delta.y != 0.0 {
+            self.table_scroll.x = (self.table_scroll.x - delta.y).max(0.0);
+        }
+        let menu_key = format!("{}>{}:{}", menu.group, menu.name, form.title);
+        let mut widths = *self.col_widths.entry(menu_key.clone())
+            .or_insert([220.0, 130.0, 90.0, 240.0]);
+        let headers = ["Field", "Tipe", "ID", "Nilai"];
+        let header_fill = if self.dark_mode { egui::Color32::from_rgb(48,48,52) }
+            else { egui::Color32::from_rgb(237,237,237) };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for i in 0..4 {
+                if self.freeze_first_col && i == 0 {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(widths[0], 20.0), egui::Sense::hover());
+                    let p = ui.painter_at(rect);
+                    p.rect_filled(rect, 0.0, header_fill);
+                    p.text(rect.left_center() + egui::vec2(4.0, 0.0),
+                        egui::Align2::LEFT_CENTER, headers[0],
+                        egui::FontId::proportional(12.0), ui.visuals().text_color());
+                    continue;
+                }
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(widths[i], 20.0), egui::Sense::hover());
+                let p = ui.painter_at(rect);
+                p.rect_filled(rect, 0.0, header_fill);
+                p.text(rect.left_center() + egui::vec2(4.0, 0.0),
+                    egui::Align2::LEFT_CENTER, headers[i],
+                    egui::FontId::proportional(12.0), ui.visuals().text_color());
+                let handle = egui::Rect::from_min_max(
+                    egui::pos2(rect.right() - 4.0, rect.top()),
+                    egui::pos2(rect.right() + 4.0, rect.bottom()));
+                let hresp = ui.interact(handle, ui.id().with(("colw", i)), egui::Sense::drag());
+                if hresp.dragged() {
+                    widths[i] = (widths[i] + hresp.drag_delta().x).clamp(60.0, 600.0);
+                }
+            }
+        });
+        if self.col_widths.get(&menu_key) != Some(&widths) {
+            self.col_widths.insert(menu_key.clone(), widths);
+            let dir = data_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(json) = serde_json::to_string(&self.col_widths) {
+                let _ = std::fs::write(dir.join("table-layout.json"), json);
+            }
+        }
+        ui.horizontal_top(|ui| {
+            if self.freeze_first_col {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(widths[0], 300.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical().id_salt("frozen-col")
+                            .scroll_offset(egui::vec2(0.0, self.table_scroll.y))
+                            .max_height(300.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(widths[0]);
+                                ui.set_max_width(widths[0]);
+                                for (ri, f) in form.fields.iter().enumerate() {
+                                    let rh = if f.spec.ty == "multilinestring" { 54.0 } else { 21.0 };
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(widths[0], rh), egui::Sense::hover());
+                                    let p = ui.painter_at(rect);
+                                    if ri % 2 == 1 {
+                                        p.rect_filled(rect, 0.0,
+                                            if self.dark_mode { egui::Color32::from_rgb(42,42,45) }
+                                            else { egui::Color32::from_rgb(247,247,247) });
                                     }
-                                });
-                        },
-                    );
-                }
-                let table_size = egui::vec2(ui.available_width(), ui.available_height());
-                let out = ui.allocate_ui_with_layout(table_size,
-                    egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                    egui::ScrollArea::both().id_salt("field-table")
-                    .scroll_offset(self.table_scroll)
-                    .show(ui, |ui| {
-                        for f in &form.fields {
-                            let rh = if f.spec.ty == "multilinestring" { 54.0 } else { 22.0 };
-                            ui.horizontal(|ui| {
-                                if !self.freeze_first_col {
-                                    ui.add_sized([widths[0], rh], egui::Label::new(&f.name).truncate());
+                                    p.text(rect.left_center() + egui::vec2(4.0, 0.0),
+                                        egui::Align2::LEFT_CENTER, &f.name,
+                                        egui::FontId::proportional(12.0),
+                                        ui.visuals().text_color());
                                 }
-                                ui.add_sized([widths[1], rh], egui::Label::new(&f.ty).truncate());
-                                ui.add_sized([widths[2], rh], egui::Label::new(&f.id).truncate());
-                                let key = format!("{}:{}", form.title, f.id);
-                                ui.allocate_ui_with_layout(egui::vec2(widths[3], rh),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        // H-FIELD inti: widget+validasi per tipe;
-                                        // tipe lain generik string (Batch 6).
-                                        let canon = self.values.entry(key.clone())
-                                            .or_insert_with(|| f.spec.default_canonical());
-                                        let state = self.field_states.entry(key.clone()).or_default();
-                                        field::field_widget(ui, &key, &f.spec, canon, state, f.read_only, widths[3]);
-                                    });
                             });
-                        }
-                        let _ = render_row;
-                    })
-                    }).inner;
-                self.table_scroll = out.state.offset;
+                    },
+                );
+            }
+            let table_size = egui::vec2(ui.available_width(), 300.0);
+            let out = ui.allocate_ui_with_layout(table_size,
+                egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                egui::ScrollArea::both().id_salt("field-table")
+                .scroll_offset(self.table_scroll)
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    for f in &form.fields {
+                        let rh = if f.spec.ty == "multilinestring" { 54.0 } else { 21.0 };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            if !self.freeze_first_col {
+                                ui.add_sized([widths[0], rh],
+                                    egui::Label::new(&f.name).truncate());
+                            }
+                            ui.add_sized([widths[1], rh],
+                                egui::Label::new(&f.ty).truncate());
+                            ui.add_sized([widths[2], rh],
+                                egui::Label::new(&f.id).truncate());
+                            let key = format!("{}:{}", form.title, f.id);
+                            ui.allocate_ui_with_layout(egui::vec2(widths[3], rh),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let canon = self.values.entry(key.clone())
+                                        .or_insert_with(|| f.spec.default_canonical());
+                                    let state = self.field_states.entry(key.clone()).or_default();
+                                    field::field_widget(ui, &key, &f.spec, canon, state,
+                                        f.read_only, widths[3]);
+                                });
+                        });
+                    }
+                })
+                }).inner;
+            self.table_scroll = out.state.offset;
+        });
+    }
+
+    fn terminal_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("Terminal")
+            .open(&mut open)
+            .default_pos(egui::pos2(220.0, 120.0))
+            .default_width(760.0)
+            .default_height(440.0)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(egui::Color32::from_rgb(12, 12, 14))
+                    .inner_margin(egui::Margin::same(8.0))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("terminal-lines")
+                            .max_height(340.0)
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for line in &self.terminal {
+                                    ui.label(egui::RichText::new(line).monospace()
+                                        .size(12.5)
+                                        .color(egui::Color32::from_rgb(220, 230, 220)));
+                                }
+                            });
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(">").monospace()
+                                .color(egui::Color32::from_rgb(120, 220, 120)));
+                            let resp = ui.add_sized(
+                                [ui.available_width() - 70.0, 22.0],
+                                egui::TextEdit::singleline(&mut self.terminal_input));
+                            if (resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                || ui.button("Kirim").clicked() {
+                                let cmd = self.terminal_input.trim().to_string();
+                                if !cmd.is_empty() {
+                                    self.terminal.push(format!("> {cmd}"));
+                                    self.terminal.push(match cmd.as_str() {
+                                        "help" => "perintah mock: help, version, quit".into(),
+                                        "version" => "SMI WinBox Rust 0.1.0 (mock terminal)".into(),
+                                        _ => format!("(mock) '{cmd}' akan dikirim via terminal M2 sesudah login terbukti"),
+                                    });
+                                    self.terminal_input.clear();
+                                }
+                            }
+                        });
+                    });
             });
-                if self.show_graph {
-                    ui.separator();
-                    let prefs_key = format!("{}:{}", self.router_tabs.get(self.active_tab).map(|t| t.name.clone()).unwrap_or_default(), interfaces::menu_key(&menu));
-                    let mut prefs = self.graph_prefs.get(&prefs_key).cloned().unwrap_or_default();
-                    ui.horizontal(|ui| {
-                        ui.label("Rentang:");
-                        for (label, secs) in [("1m",60),("5m",300),("15m",900),("1j",3600),("6j",21600),("24j",86400)] {
-                            if ui.selectable_label(prefs.range_secs == secs, label).clicked() { prefs.range_secs = secs; }
-                        }
-                        ui.label("custom detik:");
-                        ui.add(egui::DragValue::new(&mut prefs.range_secs).range(10..=604_800));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Interval update:");
-                        for secs in [1u64,2,5,10] {
-                            if ui.selectable_label(prefs.interval_secs == secs, format!("{secs}d")).clicked() { prefs.interval_secs = secs; }
-                        }
-                        ui.label("custom detik:");
-                        ui.add(egui::DragValue::new(&mut prefs.interval_secs).range(1..=3600));
-                        ui.label("Retensi lokal detik:");
-                        ui.add(egui::DragValue::new(&mut prefs.retention_secs).range(60..=2_592_000));
-                    });
-                    if self.graph_prefs.get(&prefs_key) != Some(&prefs) {
-                        self.graph_prefs.insert(prefs_key.clone(), prefs.clone());
-                        let dir = data_dir();
-                        let _ = std::fs::create_dir_all(&dir);
-                        if let Ok(json) = serde_json::to_string(&self.graph_prefs) {
-                            let _ = std::fs::write(dir.join("graph-prefs.json"), json);
+        self.show_terminal = open;
+    }
+
+    fn graph_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("Traffic — grafik (data contoh mock)")
+            .open(&mut open)
+            .default_pos(egui::pos2(240.0, 90.0))
+            .default_width(820.0)
+            .show(ctx, |ui| {
+                let menu = self.menus.get(self.selected_menu).cloned();
+                let prefs_key = format!("{}:{}",
+                    self.router_tabs.get(self.active_tab)
+                        .map(|t| t.name.clone()).unwrap_or_default(),
+                    menu.as_ref().map(|m| interfaces::menu_key(m)).unwrap_or_default());
+                let mut prefs = self.graph_prefs.get(&prefs_key).cloned().unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label("Rentang:");
+                    for (label, secs) in [("1m",60),("5m",300),("15m",900),("1j",3600),("6j",21600),("24j",86400)] {
+                        if ui.selectable_label(prefs.range_secs == secs, label).clicked() {
+                            prefs.range_secs = secs;
                         }
                     }
-                    let series = apply_graph_prefs(&demo_graph(), &prefs);
-                    draw_graph(ui, "Traffic Interface — RX/TX (data contoh mock, nyata sesudah CHR)", &series, " Mbps");
-                    draw_graph(ui, "Resource CPU/Memory (data contoh mock)", &[
-                        GraphSeries { name: "CPU".into(), color: egui::Color32::from_rgb(220,38,38),
-                            points: (0..120).map(|i| 35.0 + 20.0 * ((i as f32)/11.0).sin().abs()).collect() },
-                        GraphSeries { name: "Memory".into(), color: egui::Color32::from_rgb(217,119,6),
-                            points: (0..120).map(|i| 55.0 + 8.0 * ((i as f32)/17.0).cos().abs()).collect() },
-                    ], "%");
-                    if ui.button("Ekspor gambar grafik (PNG)").clicked() {
-                        match export_graph_png(&series) {
-                            Ok(p) => self.status = format!("Grafik diekspor: {}", p.display()),
-                            Err(e) => self.status = format!("Ekspor grafik gagal: {e}"),
+                    ui.label("custom detik:");
+                    ui.add(egui::DragValue::new(&mut prefs.range_secs).range(10..=604_800));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Interval update:");
+                    for secs in [1u64,2,5,10] {
+                        if ui.selectable_label(prefs.interval_secs == secs, format!("{secs}d")).clicked() {
+                            prefs.interval_secs = secs;
                         }
+                    }
+                    ui.label("custom detik:");
+                    ui.add(egui::DragValue::new(&mut prefs.interval_secs).range(1..=3600));
+                    ui.label("Retensi lokal detik:");
+                    ui.add(egui::DragValue::new(&mut prefs.retention_secs).range(60..=2_592_000));
+                });
+                if self.graph_prefs.get(&prefs_key) != Some(&prefs) {
+                    self.graph_prefs.insert(prefs_key.clone(), prefs.clone());
+                    let dir = data_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Ok(json) = serde_json::to_string(&self.graph_prefs) {
+                        let _ = std::fs::write(dir.join("graph-prefs.json"), json);
                     }
                 }
-                if !self.warnings.is_empty() {
-                    ui.separator();
-                    ui.label(format!("Peringatan parser toleran: {} tipe asing di-skip", self.warnings.len()));
-                    for w in self.warnings.iter().take(5) {
-                        ui.small(w);
+                let series = apply_graph_prefs(&demo_graph(), &prefs);
+                draw_graph(ui, "Traffic Interface — RX/TX (data contoh mock, nyata sesudah login terbukti)",
+                    &series, " Mbps");
+                draw_graph(ui, "Resource CPU/Memory (data contoh mock)", &[
+                    GraphSeries { name: "CPU".into(), color: egui::Color32::from_rgb(220,38,38),
+                        points: (0..120).map(|i| 35.0 + 20.0 * ((i as f32)/11.0).sin().abs()).collect() },
+                    GraphSeries { name: "Memory".into(), color: egui::Color32::from_rgb(217,119,6),
+                        points: (0..120).map(|i| 55.0 + 8.0 * ((i as f32)/17.0).cos().abs()).collect() },
+                ], "%");
+                if ui.button("Ekspor gambar grafik (PNG)").clicked() {
+                    match export_graph_png(&series) {
+                        Ok(p) => self.status = format!("Grafik diekspor: {}", p.display()),
+                        Err(e) => self.status = format!("Ekspor grafik gagal: {e}"),
                     }
                 }
             });
+        self.show_graph = open;
     }
 }
 
+enum MenuAction {
+    Leaf(String, usize),
+    Group(String),
+}
+
+/// Satu baris menu kiri WinBox 3: ikon + label, seleksi biru penuh.
+fn menu_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    indent: usize,
+    is_group: bool,
+    expanded: bool,
+) -> bool {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 23.0), egui::Sense::click());
+    let p = ui.painter_at(rect);
+    let dark = ui.visuals().dark_mode;
+    if selected {
+        p.rect_filled(rect, 0.0, egui::Color32::from_rgb(0, 120, 215));
+    } else if resp.hovered() {
+        p.rect_filled(rect, 0.0, if dark {
+            egui::Color32::from_rgb(55, 65, 80)
+        } else {
+            egui::Color32::from_rgb(229, 241, 251)
+        });
+    }
+    let fg = if selected { egui::Color32::WHITE } else { ui.visuals().text_color() };
+    let x0 = rect.left() + 6.0 + indent as f32 * 16.0;
+    if is_group {
+        p.text(egui::pos2(x0 + 3.0, rect.center().y), egui::Align2::CENTER_CENTER,
+            if expanded { "v" } else { ">" },
+            egui::FontId::proportional(10.0), fg);
+    }
+    let icon_x = if is_group { x0 + 20.0 } else { x0 + 16.0 };
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(icon_x, rect.center().y), egui::vec2(18.0, 18.0));
+    let icon_color = if selected { egui::Color32::WHITE } else if dark {
+        egui::Color32::from_rgb(180, 200, 220)
+    } else {
+        egui::Color32::from_rgb(70, 90, 110)
+    };
+    draw_menu_icon(&p, icon_rect, label, icon_color);
+    p.text(egui::pos2(icon_x + 14.0, rect.center().y), egui::Align2::LEFT_CENTER,
+        label, egui::FontId::proportional(12.5), fg);
+    resp.clicked()
+}
+
 fn apply_theme(ctx: &egui::Context, dark: bool) {
-    // Terang ala WinBox 3 (default SMI) / gelap ala WinBox 4.
+    // Terang persis WinBox 3 (#F0F0F0, biru seleksi, font kecil
+    // rapat) / gelap ala WinBox 4.
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     if dark {
-        v.panel_fill = egui::Color32::from_rgb(30, 30, 32);
-        v.window_fill = egui::Color32::from_rgb(37, 37, 40);
-        v.extreme_bg_color = egui::Color32::from_rgb(24, 24, 26);
-        v.faint_bg_color = egui::Color32::from_rgb(45, 45, 48);
+        v.panel_fill = egui::Color32::from_rgb(43, 43, 46);
+        v.window_fill = egui::Color32::from_rgb(43, 43, 46);
+        v.extreme_bg_color = egui::Color32::from_rgb(30, 30, 32);
+        v.faint_bg_color = egui::Color32::from_rgb(52, 52, 56);
         v.selection.bg_fill = egui::Color32::from_rgb(0, 90, 160);
+        v.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(43, 43, 46);
+        v.widgets.inactive.bg_fill = egui::Color32::from_rgb(58, 58, 62);
+        v.widgets.inactive.bg_stroke.color = egui::Color32::from_rgb(95, 95, 100);
+        v.widgets.hovered.bg_fill = egui::Color32::from_rgb(70, 85, 105);
+        v.widgets.hovered.bg_stroke.color = egui::Color32::from_rgb(0, 120, 215);
+        v.widgets.active.bg_fill = egui::Color32::from_rgb(0, 90, 160);
     } else {
         v.panel_fill = egui::Color32::from_rgb(240, 240, 240);
-        v.window_fill = egui::Color32::WHITE;
+        v.window_fill = egui::Color32::from_rgb(240, 240, 240);
         v.extreme_bg_color = egui::Color32::WHITE;
-        v.faint_bg_color = egui::Color32::from_rgb(248, 248, 248);
+        v.faint_bg_color = egui::Color32::from_rgb(247, 247, 247);
         v.selection.bg_fill = egui::Color32::from_rgb(0, 120, 215);
+        v.override_text_color = Some(egui::Color32::from_rgb(20, 20, 20));
+        v.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(240, 240, 240);
+        v.widgets.noninteractive.bg_stroke.color = egui::Color32::from_rgb(200, 200, 200);
+        v.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(20, 20, 20);
+        v.widgets.inactive.bg_fill = egui::Color32::from_rgb(240, 240, 240);
+        v.widgets.inactive.bg_stroke.color = egui::Color32::from_rgb(173, 173, 173);
+        v.widgets.inactive.fg_stroke.color = egui::Color32::from_rgb(20, 20, 20);
+        v.widgets.hovered.bg_fill = egui::Color32::from_rgb(229, 241, 251);
+        v.widgets.hovered.bg_stroke.color = egui::Color32::from_rgb(0, 120, 215);
+        v.widgets.hovered.fg_stroke.color = egui::Color32::from_rgb(20, 20, 20);
+        v.widgets.active.bg_fill = egui::Color32::from_rgb(204, 228, 247);
+        v.widgets.active.bg_stroke.color = egui::Color32::from_rgb(0, 84, 153);
+        v.widgets.open.bg_fill = egui::Color32::WHITE;
+        v.widgets.open.bg_stroke.color = egui::Color32::from_rgb(173, 173, 173);
     }
     v.selection.stroke.color = egui::Color32::WHITE;
-    v.widgets.noninteractive.rounding = egui::Rounding::same(2.0);
-    v.widgets.inactive.rounding = egui::Rounding::same(2.0);
-    v.widgets.hovered.rounding = egui::Rounding::same(2.0);
-    v.widgets.active.rounding = egui::Rounding::same(2.0);
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive,
+              &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.rounding = egui::Rounding::same(1.0);
+        w.expansion = 0.0;
+    }
+    v.window_rounding = egui::Rounding::same(2.0);
+    v.window_stroke = egui::Stroke::new(1.0_f32,
+        if dark { egui::Color32::from_rgb(90,90,95) }
+        else { egui::Color32::from_rgb(160,160,160) });
+    v.menu_rounding = egui::Rounding::same(1.0);
     ctx.set_visuals(v);
     ctx.style_mut(|st| {
         st.spacing.item_spacing = egui::vec2(4.0, 3.0);
-        st.spacing.button_padding = egui::vec2(6.0, 2.0);
+        st.spacing.button_padding = egui::vec2(8.0, 2.5);
+        st.spacing.interact_size = egui::vec2(40.0, 21.0);
+        st.spacing.menu_margin = egui::Margin::same(2.0);
         st.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(12.5));
         st.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(12.5));
         st.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
-        st.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(15.0));
+        st.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(14.0));
+        st.text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(12.0));
     });
 }
 
@@ -2481,9 +3396,19 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         apply_theme(ctx, self.dark_mode);
         self.frames += 1;
+        if self.frames == 1 || self.frames == 5 {
+            // Densitas persis WinBox 3 (font kecil rapat) walau
+            // display Windows 125/150%: 1 point = 1 pixel fisik.
+            ctx.set_pixels_per_point(1.0);
+            let size = match self.screen {
+                Screen::Loader => egui::vec2(940.0, 700.0),
+                _ => egui::vec2(1280.0, 800.0),
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        }
         if let Some(path) = self.screenshot_path.clone() {
             ctx.request_repaint();
-            if self.frames == 8 {
+            if self.frames == 25 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
             }
             let shot = ctx.input(|i| {
@@ -2509,6 +3434,7 @@ impl eframe::App for App {
         }
         match self.screen {
             Screen::Splash => self.splash(ctx),
+            Screen::Loader => self.loader_ui(ctx),
             Screen::Main => self.main_ui(ctx),
             Screen::Gallery => self.gallery_ui(ctx),
         }
@@ -2530,21 +3456,48 @@ fn main() -> eframe::Result<()> {
         .position(|a| a == "--form-type")
         .and_then(|i| args.get(i + 1).cloned());
     let neighbors_qc = args.iter().any(|a| a == "--neighbors");
-    let skip_splash =
-        gallery || neighbors_qc || args.iter().any(|a| a == "--main" || a == "--graph");
+    let start = if gallery {
+        Screen::Gallery
+    } else if neighbors_qc || args.iter().any(|a| a == "--main" || a == "--graph") {
+        Screen::Main
+    } else if args.iter().any(|a| a == "--loader") {
+        Screen::Loader
+    } else {
+        Screen::Splash
+    };
     let show_graph = args.iter().any(|a| a == "--graph");
     let force_dark = args.iter().any(|a| a == "--dark");
+    let icon = image::load_from_memory(include_bytes!("../assets/icon-256.png"))
+        .ok()
+        .map(|img| {
+            let rgba = img.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            egui::IconData {
+                rgba: rgba.into_raw(),
+                width,
+                height,
+            }
+        });
+    let (init_size, init_title) = match start {
+        Screen::Loader => ([940.0, 700.0], "SMI WinBox (Addresses) — settingmikrotikindonesia.com"),
+        Screen::Main => ([1280.0, 800.0], "SMI WinBox (mock) — settingmikrotikindonesia.com"),
+        _ => ([1280.0, 800.0], "SMI WinBox — settingmikrotikindonesia.com"),
+    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(init_size)
+        .with_title(init_title);
+    if let Some(icon) = icon {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_title("SMI WinBox — settingmikrotikindonesia.com"),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
         "SMI WinBox",
         options,
         Box::new(move |_cc| {
-            let mut app = App::new(screenshot, skip_splash);
+            let mut app = App::new(screenshot, start);
             app.show_graph = show_graph;
             if neighbors_qc {
                 // QC visual Batch 3: contoh sintetis offline, tanpa jaringan.
@@ -2560,8 +3513,8 @@ fn main() -> eframe::Result<()> {
                 'outer: for (mi, menu) in app.menus.iter().enumerate() {
                     for (fi, form) in menu.forms.iter().enumerate() {
                         if &form.ty == want {
-                            app.selected_menu = mi;
-                            app.selected_form = fi;
+                            app.children.clear();
+                            app.open_child(mi, fi);
                             break 'outer;
                         }
                     }
@@ -2661,7 +3614,7 @@ mod tests {
     fn jendela_neighbors_render_dan_dedup() {
         // Batch 3: contoh sintetis offline masuk daftar dedup dan
         // jendela Neighbors dirender satu frame tanpa panic.
-        let mut app = App::new(None, true);
+        let mut app = App::new(None, Screen::Main);
         for fixture in neighbor::synthetic_fixtures() {
             app.neighbors.ingest_bytes(&fixture, None).unwrap();
         }
@@ -2681,7 +3634,7 @@ mod tests {
         // engine generik (map/item/doit/query/action/setup/alias/
         // termopen) + H-COND. Di checkout tanpa descriptor, fixture
         // tertanam tetap dirender.
-        let mut app = App::new(None, true);
+        let mut app = App::new(None, Screen::Main);
         let menus = app.menus.clone();
         let total_forms: usize = menus.iter().map(|m| m.forms.len()).sum();
         assert!(total_forms > 0);
@@ -2715,7 +3668,7 @@ mod tests {
     fn safe_mode_ui_toggle_commit_dan_putus_rollback() {
         // Batch 4 wiring: banner/badge render saat ON, toggle lepas
         // commit ke runtime form pemilik antrean, putus sesi rollback.
-        let mut app = App::new(None, true);
+        let mut app = App::new(None, Screen::Main);
         let menu = app.menus[app.selected_menu].clone();
         let form = menu.forms[app.selected_form].clone();
         app.runtime = Some(FormRuntime::new(&form));
@@ -2770,4 +3723,65 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.main_ui(ctx));
     }
 
+    #[test]
+    fn pohon_menu_urutan_winbox3_dan_semua_menu_tampil() {
+        let (menus, _w, _src) = load_descriptors();
+        let tree = winbox_tree(&menus);
+        let labels: Vec<String> = tree.iter().map(|t| match t {
+            TreeItem::Leaf { label, .. } => label.clone(),
+            TreeItem::Group { label, .. } => label.clone(),
+        }).collect();
+        // 19 item inti WinBox 3 persis di depan, urutan tidak berubah.
+        assert_eq!(&labels[..WINBOX_TREE.len()],
+            WINBOX_TREE.iter().map(|s| s.to_string()).collect::<Vec<_>>().as_slice());
+        // Setiap menu descriptor muncul tepat sekali di pohon.
+        let mut seen: Vec<usize> = Vec::new();
+        for t in &tree {
+            match t {
+                TreeItem::Leaf { menu, .. } if *menu != usize::MAX => seen.push(*menu),
+                TreeItem::Group { menus, .. } => seen.extend(menus.iter().copied()),
+                _ => {}
+            }
+        }
+        seen.sort();
+        assert_eq!(seen, (0..menus.len()).collect::<Vec<_>>());
+        // Submenu IP memuat Addresses; System memuat Identity.
+        let ip = tree.iter().find_map(|t| match t {
+            TreeItem::Group { label, menus } if label == "IP" => Some(menus),
+            _ => None,
+        }).expect("grup IP");
+        assert!(ip.iter().any(|&i| menus[i].name == "Addresses"));
+    }
+
+    #[test]
+    fn address_book_lama_tetap_terbaca_dan_loader_roundtrip() {
+        // JSON lama tanpa session/group/romon tetap terbaca.
+        let old = r#"[{"name":"a","host":"192.168.88.1","port":8291,"user":"admin","note":"n","password_enc":null}]"#;
+        let entries: Vec<Entry> = serde_json::from_str(old).unwrap();
+        assert_eq!(entries[0].session, "");
+        assert_eq!(entries[0].group_name, "");
+        // Roundtrip kolom loader WinBox 3.
+        let e = Entry {
+            name: "x".into(), host: "10.0.0.1".into(), port: 8291,
+            user: "admin".into(), note: "catatan".into(),
+            session: "ALL".into(), group_name: "Grup".into(),
+            romon: "10.0.0.2".into(), password_enc: None,
+        };
+        let back: Entry = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back.session, "ALL");
+        assert_eq!(back.group_name, "Grup");
+        assert_eq!(back.romon, "10.0.0.2");
+    }
+
+    #[test]
+    fn loader_dan_main_render_tanpa_panic() {
+        let mut app = App::new(None, Screen::Loader);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.loader_ui(ctx));
+        app.screen = Screen::Main;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.main_ui(ctx));
+        app.show_terminal = true;
+        app.show_graph = true;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.main_ui(ctx));
+    }
 }

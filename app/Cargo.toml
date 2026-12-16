@@ -18,5 +18,8 @@ sha1 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png"] }
 open = "5"
 
+[build-dependencies]
+winres = "0.1"
+
 [profile.release]
 opt-level = 2
