@@ -10,6 +10,7 @@ mod engine;
 mod field;
 mod safe_mode;
 mod neighbor;
+mod icons;
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -488,6 +489,8 @@ struct App {
     search: String,
     terminal: Vec<String>,
     terminal_input: String,
+    terminal_history: Vec<String>,
+    terminal_hist_idx: Option<usize>,
     conn: Reconnect,
     session: Session,
     screenshot_path: Option<String>,
@@ -825,10 +828,13 @@ impl App {
             ],
             search: "all".into(),
             terminal: vec![
-                "SMI WinBox Terminal (mock lokal — belum terhubung router nyata)".into(),
-                "Ketik 'help'. Terminal M2 nyata aktif sesudah login CHR terbukti.".into(),
+                "  MikroTik RouterOS terminal (mock lokal — belum terhubung router nyata)".into(),
+                "  Ketik 'help'. Terminal M2 nyata aktif sesudah login terbukti.".into(),
+                String::new(),
             ],
             terminal_input: String::new(),
+            terminal_history: Vec::new(),
+            terminal_hist_idx: None,
             conn: Reconnect::new(),
             session,
             screenshot_path,
@@ -911,6 +917,14 @@ impl App {
             format!("{}@{} (mock) — SMI WinBox", self.login_user, host)));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
             egui::vec2(1280.0, 800.0)));
+    }
+
+    fn reload_entries(&mut self) {
+        if let Ok(text) = std::fs::read_to_string(data_dir().join("address-book.json")) {
+            if let Ok(entries) = serde_json::from_str::<Vec<Entry>>(text.trim_start_matches('\u{feff}')) {
+                self.entries = entries;
+            }
+        }
     }
 
     fn save_entries(&self) {
@@ -1009,6 +1023,10 @@ impl App {
                 ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
                 ui.horizontal(|ui| {
                     ui.menu_button("File", |ui| {
+                        if ui.button("New WinBox").clicked() {
+                            self.spawn_new_window();
+                            ui.close_menu();
+                        }
                         if ui.button("New Connection").clicked() {
                             self.login_host.clear();
                             self.login_password.clear();
@@ -1202,21 +1220,84 @@ impl App {
                     }
                 });
                 if self.loader_tab == 1 {
-                    ui.add_space(4.0);
-                    ui.label("Neighbors — discovery MNDP (UDP 5678).");
-                    ui.horizontal(|ui| {
-                        if ui.button("Buka jendela Neighbors").clicked() {
-                            self.show_neighbors = true;
+                    // Neighbors persis WinBox 3: discovery MNDP
+                    // otomatis saat tab dibuka, tabel real-time,
+                    // klik mengisi Connect To, double-click connect.
+                    if self.discovery.is_none() {
+                        match neighbor::Discovery::start() {
+                            Ok(d) => { self.discovery = Some(d);
+                                self.status = "Discovery MNDP berjalan (UDP 5678)…".into(); }
+                            Err(e) => self.status = e,
                         }
-                        if ui.button("Muat contoh sintetis (offline)").clicked() {
-                            for fixture in neighbor::synthetic_fixtures() {
-                                let _ = self.neighbors.ingest_bytes(&fixture, None);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Refresh").clicked() {
+                            self.discovery = None;
+                            match neighbor::Discovery::start() {
+                                Ok(d) => { self.discovery = Some(d);
+                                    self.status = "Refresh Neighbors: request discovery terkirim…".into(); }
+                                Err(e) => self.status = e,
                             }
-                            self.show_neighbors = true;
-                            self.status = "Contoh sintetis dimuat: 3 perangkat sesudah dedup.".into();
+                        }
+                        if self.discovery.is_some() { ui.spinner(); }
+                        ui.label(format!("{} neighbors", self.neighbors.devices.len()));
+                    });
+                    let rows: Vec<neighbor::Neighbor> = self.neighbors.sorted().into_iter().cloned().collect();
+                    let total_w = ui.available_width();
+                    let cols = [0.22,0.16,0.16,0.14,0.18,0.14];
+                    let headers = ["Identity","Address","MAC Address","Version","Board","Uptime"];
+                    let (hrect,_) = ui.allocate_exact_size(egui::vec2(total_w,20.0), egui::Sense::hover());
+                    let hp = ui.painter_at(hrect);
+                    hp.rect_filled(hrect,0.0,egui::Color32::from_rgb(240,240,240));
+                    let mut hx = hrect.left();
+                    for (i,h) in headers.iter().enumerate() {
+                        hp.text(egui::pos2(hx+4.0,hrect.center().y),egui::Align2::LEFT_CENTER,*h,
+                            egui::FontId::proportional(12.0),egui::Color32::BLACK);
+                        hx += total_w*cols[i];
+                    }
+                    let table_h = (ui.available_height()-28.0).max(80.0);
+                    let mut pick: Option<neighbor::Neighbor> = None;
+                    let mut connect_pick: Option<neighbor::Neighbor> = None;
+                    egui::ScrollArea::vertical().id_salt("loader-neighbors")
+                        .max_height(table_h).min_scrolled_height(table_h)
+                        .auto_shrink([false,false]).show(ui, |ui| {
+                        for (ri,n) in rows.iter().enumerate() {
+                            let addr = n.ipv4.map(|ip| ip.to_string())
+                                .or_else(|| n.ipv6.map(|ip| ip.to_string())).unwrap_or_default();
+                            let cells = [n.display_name(), addr,
+                                n.mac.as_ref().map(neighbor::format_mac).unwrap_or_default(),
+                                n.version.clone(), n.board.clone(),
+                                n.uptime_secs.map(|u| format!("{}d {}j", u/86400, (u%86400)/3600)).unwrap_or_default()];
+                            let (rect,resp) = ui.allocate_exact_size(egui::vec2(total_w,19.0), egui::Sense::click());
+                            let selected = self.neighbor_selected.as_deref() == Some(&n.key());
+                            let rp = ui.painter_at(rect);
+                            rp.rect_filled(rect,0.0,if selected { egui::Color32::from_rgb(0,120,215) }
+                                else if ri%2==1 { egui::Color32::from_rgb(247,247,247) } else { egui::Color32::WHITE });
+                            let fg = if selected { egui::Color32::WHITE } else { egui::Color32::BLACK };
+                            let mut cx = rect.left();
+                            for (ci,cell) in cells.iter().enumerate() {
+                                rp.text(egui::pos2(cx+4.0,rect.center().y),egui::Align2::LEFT_CENTER,cell,
+                                    egui::FontId::proportional(12.0),fg);
+                                cx += total_w*cols[ci];
+                            }
+                            if resp.clicked() { pick = Some(n.clone()); }
+                            if resp.double_clicked() { connect_pick = Some(n.clone()); }
                         }
                     });
-                    ui.weak(&self.status);
+                    if let Some(n) = pick {
+                        self.neighbor_selected = Some(n.key());
+                        if let Some(ip) = n.ipv4 { self.login_host = ip.to_string(); }
+                        else if let Some(mac) = n.mac { self.login_host = neighbor::format_mac(&mac); }
+                        self.loader_note = n.display_name();
+                    }
+                    if let Some(n) = connect_pick {
+                        if let Some(ip) = n.ipv4 { self.login_host = ip.to_string(); }
+                        else if let Some(mac) = n.mac { self.login_host = neighbor::format_mac(&mac); }
+                        do_connect = true;
+                    }
+                    if !self.status.is_empty() { ui.weak(&self.status); }
+                    // do_connect diproses di akhir loader_ui
+                    if do_connect { self.loader_connect(ctx); }
                     return;
                 }
                 // Toolbar tabel: - | filter | Set Master Password ... Find | all
@@ -1231,6 +1312,10 @@ impl App {
                                 self.status = format!("Alamat {} dihapus dari address book.", removed.host);
                             }
                         }
+                    }
+                    if ui.button("Refresh").on_hover_text("Refresh address book (F5)").clicked() {
+                        self.reload_entries();
+                        self.status = "Address book di-refresh.".into();
                     }
                     if ui.button("Filter").on_hover_text("Filter").clicked() {
                         self.status = "Filter: ketik di Find untuk menyaring alamat.".into();
@@ -1393,6 +1478,20 @@ impl App {
         self.save_entries();
     }
 
+    /// New WinBox: proses/jendela baru, jendela lama tetap hidup
+    /// persis WinBox 3 (multi-jendela multi-router bersamaan).
+    fn spawn_new_window(&mut self) {
+        match std::env::current_exe() {
+            Ok(exe) => {
+                match std::process::Command::new(exe).arg("--loader").spawn() {
+                    Ok(_) => self.status = "Jendela SMI WinBox baru dibuka; jendela ini tetap hidup.".into(),
+                    Err(e) => self.status = format!("Gagal membuka jendela baru: {e}"),
+                }
+            }
+            Err(e) => self.status = format!("Gagal membuka jendela baru: {e}"),
+        }
+    }
+
     fn loader_connect(&mut self, ctx: &egui::Context) {
         if self.login_host.trim().is_empty() {
             self.status = "Connect To kosong — isi alamat router dulu.".into();
@@ -1401,6 +1500,12 @@ impl App {
         self.session.last_host = self.login_host.clone();
         save_session(&self.session);
         if self.open_new_window {
+            // Open In New Window: proses baru, loader ini tetap.
+            self.spawn_new_window();
+            if !self.keep_password { self.login_password.clear(); }
+            return;
+        }
+        if false {
             let n = self.router_tabs.len();
             self.router_tabs.push(RouterTab {
                 name: self.login_host.clone(),
@@ -2746,8 +2851,14 @@ impl App {
                     if ui.button("Addresses").on_hover_text("Kembali ke loader/address book").clicked() {
                         self.goto_loader(ctx);
                     }
+                    if ui.button("New WinBox").on_hover_text("Jendela baru, jendela ini tetap hidup").clicked() {
+                        self.spawn_new_window();
+                    }
                     if ui.button("New Terminal").clicked() {
                         self.show_terminal = true;
+                    }
+                    if ui.button("Refresh").on_hover_text("Refresh jendela aktif (F5)").clicked() {
+                        self.status = "Jendela aktif di-refresh (mock).".into();
                     }
                     if ui.button("Neighbors").clicked() {
                         self.show_neighbors = !self.show_neighbors;
@@ -3172,51 +3283,96 @@ impl App {
     }
 
     fn terminal_window(&mut self, ctx: &egui::Context) {
+        // Terminal persis WinBox 3: latar putih, teks hitam
+        // monospace tajam, prompt [user@identity] >, scrollback,
+        // history panah atas/bawah, teks bisa dipilih/copy.
         let mut open = true;
         egui::Window::new("Terminal")
             .open(&mut open)
             .default_pos(egui::pos2(220.0, 120.0))
-            .default_width(760.0)
-            .default_height(440.0)
+            .default_width(780.0)
+            .default_height(460.0)
+            .resizable(true)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(egui::Color32::from_rgb(12, 12, 14))
-                    .inner_margin(egui::Margin::same(8.0))
+                    .fill(egui::Color32::WHITE)
+                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(160,160,160)))
+                    .inner_margin(egui::Margin::same(6.0))
                     .show(ui, |ui| {
+                        let avail = ui.available_height() - 26.0;
                         egui::ScrollArea::vertical().id_salt("terminal-lines")
-                            .max_height(340.0)
+                            .max_height(avail.max(120.0))
                             .stick_to_bottom(true)
                             .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
                                 for line in &self.terminal {
-                                    ui.label(egui::RichText::new(line).monospace()
-                                        .size(12.5)
-                                        .color(egui::Color32::from_rgb(220, 230, 220)));
+                                    ui.add(egui::Label::new(
+                                        egui::RichText::new(line).monospace().size(13.0)
+                                            .color(egui::Color32::BLACK))
+                                        .selectable(true));
                                 }
                             });
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(">").monospace()
-                                .color(egui::Color32::from_rgb(120, 220, 120)));
+                            ui.label(egui::RichText::new("[admin@SMI] >").monospace()
+                                .size(13.0).color(egui::Color32::BLACK));
                             let resp = ui.add_sized(
-                                [ui.available_width() - 70.0, 22.0],
-                                egui::TextEdit::singleline(&mut self.terminal_input));
-                            if (resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                                || ui.button("Kirim").clicked() {
-                                let cmd = self.terminal_input.trim().to_string();
-                                if !cmd.is_empty() {
-                                    self.terminal.push(format!("> {cmd}"));
-                                    self.terminal.push(match cmd.as_str() {
-                                        "help" => "perintah mock: help, version, quit".into(),
-                                        "version" => "SMI WinBox Rust 0.1.0 (mock terminal)".into(),
-                                        _ => format!("(mock) '{cmd}' akan dikirim via terminal M2 sesudah login terbukti"),
-                                    });
-                                    self.terminal_input.clear();
+                                [ui.available_width(), 22.0],
+                                egui::TextEdit::singleline(&mut self.terminal_input)
+                                    .font(egui::FontId::monospace(13.0))
+                                    .text_color(egui::Color32::BLACK)
+                                    .frame(false));
+                            resp.request_focus();
+                            // History panah atas/bawah.
+                            if resp.has_focus() {
+                                if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                                    if !self.terminal_history.is_empty() {
+                                        let idx = match self.terminal_hist_idx {
+                                            None => self.terminal_history.len() - 1,
+                                            Some(0) => 0,
+                                            Some(i) => i - 1,
+                                        };
+                                        self.terminal_hist_idx = Some(idx);
+                                        self.terminal_input = self.terminal_history[idx].clone();
+                                    }
                                 }
+                                if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                                    if let Some(i) = self.terminal_hist_idx {
+                                        if i + 1 < self.terminal_history.len() {
+                                            self.terminal_hist_idx = Some(i + 1);
+                                            self.terminal_input = self.terminal_history[i + 1].clone();
+                                        } else {
+                                            self.terminal_hist_idx = None;
+                                            self.terminal_input.clear();
+                                        }
+                                    }
+                                }
+                            }
+                            if resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                let cmd = self.terminal_input.trim().to_string();
+                                self.terminal.push(format!("[admin@SMI] > {cmd}"));
+                                if !cmd.is_empty() {
+                                    self.terminal_history.push(cmd.clone());
+                                    self.terminal_hist_idx = None;
+                                    let out = match cmd.as_str() {
+                                        "help" => Some("  perintah mock: help, version, quit, clear".to_string()),
+                                        "version" => Some("  SMI WinBox Rust 0.1.0 (mock terminal)".to_string()),
+                                        "clear" => { self.terminal.clear(); None }
+                                        "quit" => { self.show_terminal = false; None }
+                                        _ => Some(format!("  (mock) '{cmd}' dikirim via terminal M2 sesudah login terbukti")),
+                                    };
+                                    if let Some(out) = out { self.terminal.push(out); }
+                                }
+                                if self.terminal.len() > 2000 {
+                                    let excess = self.terminal.len() - 2000;
+                                    self.terminal.drain(0..excess);
+                                }
+                                self.terminal_input.clear();
                             }
                         });
                     });
             });
-        self.show_terminal = open;
+        if !open { self.show_terminal = false; }
     }
 
     fn graph_window(&mut self, ctx: &egui::Context) {
@@ -3319,12 +3475,7 @@ fn menu_row(
     let icon_x = if is_group { x0 + 20.0 } else { x0 + 16.0 };
     let icon_rect = egui::Rect::from_center_size(
         egui::pos2(icon_x, rect.center().y), egui::vec2(18.0, 18.0));
-    let icon_color = if selected { egui::Color32::WHITE } else if dark {
-        egui::Color32::from_rgb(180, 200, 220)
-    } else {
-        egui::Color32::from_rgb(70, 90, 110)
-    };
-    draw_menu_icon(&p, icon_rect, label, icon_color);
+    icons::draw_menu_icon(&p, icon_rect, label, dark);
     p.text(egui::pos2(icon_x + 14.0, rect.center().y), egui::Align2::LEFT_CENTER,
         label, egui::FontId::proportional(12.5), fg);
     resp.clicked()
@@ -3396,10 +3547,10 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         apply_theme(ctx, self.dark_mode);
         self.frames += 1;
-        if self.frames == 1 || self.frames == 5 {
-            // Densitas persis WinBox 3 (font kecil rapat) walau
-            // display Windows 125/150%: 1 point = 1 pixel fisik.
-            ctx.set_pixels_per_point(1.0);
+        if self.frames == 1 {
+            // HD tajam: hormati scaling native Windows (per-monitor
+            // DPI dari eframe/winit). Memaksa 1.0 membuat UI/teks
+            // blur di display 125/150% — dilarang.
             let size = match self.screen {
                 Screen::Loader => egui::vec2(940.0, 700.0),
                 _ => egui::vec2(1280.0, 800.0),
@@ -3473,6 +3624,35 @@ fn b64_decode(input: &str) -> Vec<u8> {
     out
 }
 
+/// Font sistem Windows (Tahoma/Segoe UI) dibaca runtime dari
+/// folder Fonts — tajam setara WinBox, tanpa redistribusi font.
+fn install_system_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let candidates: &[(&str, &[&str])] = &[
+        ("tahoma", &["C:\\Windows\\Fonts\\tahoma.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]),
+        ("tahoma-bold", &["C:\\Windows\\Fonts\\tahomabd.ttf"]),
+        ("consolas", &["C:\\Windows\\Fonts\\consola.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"]),
+    ];
+    for (name, paths) in candidates {
+        for path in *paths {
+            if let Ok(bytes) = std::fs::read(path) {
+                fonts.font_data.insert(name.to_string(),
+                    egui::FontData::from_owned(bytes));
+                break;
+            }
+        }
+    }
+    if fonts.font_data.contains_key("tahoma") {
+        fonts.families.entry(egui::FontFamily::Proportional)
+            .or_default().insert(0, "tahoma".to_owned());
+    }
+    if fonts.font_data.contains_key("consolas") {
+        fonts.families.entry(egui::FontFamily::Monospace)
+            .or_default().insert(0, "consolas".to_owned());
+    }
+    ctx.set_fonts(fonts);
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let screenshot = args
@@ -3525,7 +3705,8 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "SMI WinBox",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            install_system_fonts(&cc.egui_ctx);
             let mut app = App::new(screenshot, start);
             app.show_graph = show_graph;
             if neighbors_qc {
