@@ -83,6 +83,12 @@ Built by a practitioner who handles ISP networks, RT/RW Net, hotspot, PPPoE, loa
 
 </div>
 
+## 📜 License & Credits
+
+Following [github.com/mark99i/WinboxPatch](https://github.com/mark99i/WinboxPatch): WinBox is proprietary MikroTik software; the original binary is only the input of the patch, the patch itself is an interoperability fix for RouterOS 7.25+ plus bug fixes for older versions. Use at your own risk.
+
+Credits: patch set by **mark99i/WinboxPatch**; ESR usability set from the community build by **@teslasystems** (MikroTik Forum). SMI splash launcher, packaging, and branding by Muhammad Mandela, settingmikrotikindonesia.com. Full details in the [NOTICE](NOTICE) file.
+
 ---
 
 <div align="center">

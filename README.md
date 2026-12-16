@@ -139,6 +139,12 @@ Paket ini dibuat oleh praktisi yang setiap hari menangani jaringan ISP, RT/RW Ne
 
 </div>
 
+## 📜 Lisensi & Kredit
+
+Mengikuti [github.com/mark99i/WinboxPatch](https://github.com/mark99i/WinboxPatch): WinBox adalah software proprietary MikroTik; binary asli hanya sebagai input patch, patch-nya adalah perbaikan interoperabilitas RouterOS 7.25+ plus perbaikan bug versi lama. Gunakan dengan risiko sendiri.
+
+Kredit: patch set dari **mark99i/WinboxPatch**; ESR usability set dari komunitas **@teslasystems** (Forum MikroTik). Splash launcher, pengemasan, dan branding SMI oleh Muhammad Mandela, settingmikrotikindonesia.com. Detail lengkap di file [NOTICE](NOTICE).
+
 ---
 
 <div align="center">

@@ -1,0 +1,30 @@
+SMI WinBox — Notice, Disclaimer, and Credits
+=============================================
+
+Disclaimer (from github.com/mark99i/WinboxPatch)
+-------------------------------------------------
+WinBox is proprietary MikroTik software. The original binary is included
+here only as the input of the patch, unmodified; the patch itself is an
+interoperability fix for RouterOS 7.25+ (plus a set of bug fixes for older
+versions). Use at your own risk.
+
+Credits
+-------
+- Patch set: github.com/mark99i/WinboxPatch — the reverse-engineering
+  analysis of the WinBox 3.43 binary, the complete patch set, the
+  deterministic build script, the CI pipeline and its documentation.
+- The ESR usability set (Ctrl+wheel zoom, Stats >= 10^9 with thousands
+  grouping, Log Entry selection and the filter-value swap fix) originates
+  from the community build by MikroTik Forum user @teslasystems
+  (https://forum.mikrotik.com/u/teslasystems, GitHub: teslasystemsx) —
+  see the topic "WinBox v3.43 ESR bugfixes/improvements"
+  (https://forum.mikrotik.com/t/winbox-v3-43-esr-bugfixes-improvements/270398).
+- SMI splash launcher, packaging, and branding: Muhammad Mandela,
+  settingmikrotikindonesia.com.
+
+License note
+------------
+The upstream WinboxPatch repository does not include a LICENSE file;
+this package follows its Disclaimer and Credits above. WinBox and
+MikroTik are trademarks of MikroTik. This is an independent patch and
+repackaging, not affiliated with MikroTik.
