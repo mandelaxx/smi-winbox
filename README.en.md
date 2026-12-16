@@ -1,6 +1,8 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:ffffff,50:dc2626,100:7f1d1d&height=180&section=header&text=SMI%20WinBox&fontSize=64&fontColor=7f1d1d&fontAlignY=38&desc=WinBox%203%20fixed%20%C2%B7%20anti-relog%20%C2%B7%20latest%20RouterOS&descAlignY=58&descSize=16" width="100%"/>
+# 🔴⚪ SMI WinBox
+
+### Classic WinBox 3, fixed · anti-relog · latest RouterOS
 
 ### ⚡ Classic WinBox 3, fixed for modern RouterOS — by **Muhammad Mandela**
 
@@ -128,7 +130,7 @@ Credits: patch set by **mark99i/WinboxPatch**; ESR usability set from the commun
 
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:ffffff,50:dc2626,100:7f1d1d&height=120&section=footer" width="100%"/>
+
 
 **SMI WinBox** © Muhammad Mandela — [settingmikrotikindonesia.com](https://settingmikrotikindonesia.com)
 
