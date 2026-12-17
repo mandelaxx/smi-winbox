@@ -165,7 +165,18 @@ SMI WinBox gratis dipakai. Kalau patch ini menyelamatkan kamu dari migrasi paksa
 
 ## 🤝 Butuh jasa setting MikroTik?
 
-Paket ini dibuat oleh praktisi yang setiap hari menangani jaringan ISP, RT/RW Net, hotspot, PPPoE, load balancing, dan troubleshooting RouterOS.
+Mengerjakan setting dan troubleshooting jaringan setiap hari:
+
+- 🌐 **NAP & ISP** — desain dan setting jaringan skala provider, BGP, OSPF, routing, bandwidth management
+- 🏘️ **RT/RW Net** — PPPoE, hotspot voucher, RADIUS, billing, isolir otomatis
+- ⚖️ **Load balancing & failover** — multi-WAN, PCC, NTH, ECMP, backup jalur otomatis
+- 🔌 **Fiber optik** — OLT GPON/EPON, provisioning ONT/ONU, GenieACS TR-069, desain FTTH
+- 🛡️ **Keamanan jaringan** — firewall, mangle, NAT, anti-bruteforce, VPN L2TP/WireGuard/PPTP
+- 📶 **WiFi & hotspot** — access point, roaming, portal login, voucher
+- 🖥️ **Server & software** — Linux, FreeRADIUS, billing ISP, monitoring watchdog 24/7, website ISP
+- 🔧 **Troubleshooting remote** — analisa log, traffic, latency, packet loss, sampai beres
+
+Semua pengerjaan remote, garansi 30 hari, coba dulu 24 jam tanpa DP.
 
 <div align="center">
 

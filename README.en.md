@@ -108,7 +108,18 @@ SMI WinBox is free to use. If this patch saved you from a forced migration to Wi
 
 ## 🤝 Need MikroTik setup help?
 
-Built by a practitioner who handles ISP networks, RT/RW Net, hotspot, PPPoE, load balancing, and RouterOS troubleshooting every day.
+Working on network setup and troubleshooting every day:
+
+- 🌐 **NAP & ISP** — provider-scale network design and setup, BGP, OSPF, routing, bandwidth management
+- 🏘️ **RT/RW Net** — PPPoE, hotspot vouchers, RADIUS, billing, automatic isolation
+- ⚖️ **Load balancing & failover** — multi-WAN, PCC, NTH, ECMP, automatic path backup
+- 🔌 **Fiber optics** — GPON/EPON OLT, ONT/ONU provisioning, GenieACS TR-069, FTTH design
+- 🛡️ **Network security** — firewall, mangle, NAT, anti-bruteforce, L2TP/WireGuard/PPTP VPN
+- 📶 **WiFi & hotspot** — access points, roaming, login portal, vouchers
+- 🖥️ **Servers & software** — Linux, FreeRADIUS, ISP billing, 24/7 watchdog monitoring, ISP websites
+- 🔧 **Remote troubleshooting** — log, traffic, latency and packet-loss analysis, until it's fixed
+
+All work is remote, 30-day warranty, try first for 24 hours with no down payment.
 
 <div align="center">
 
