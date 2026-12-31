@@ -205,3 +205,7 @@ Kredit: patch set dari **mark99i/WinboxPatch**; ESR usability set dari komunitas
 *WinBox dan MikroTik adalah merek dagang MikroTik. Paket ini adalah hasil patch dan pengemasan ulang independen.*
 
 </div>
+
+---
+
+Bagian dari ekosistem [SettingMikrotikIndonesia](https://settingmikrotikindonesia.com/pages/layanan.html). Butuh router siap pakai? Lihat [MikroTik x86 di toko resmi SMI](https://ecommerce.settingmikrotikindonesia.com/products/mikrotik-x86-mini-pc-i5).
